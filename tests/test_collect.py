@@ -1,0 +1,118 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from trend import collect, db
+from trend.quota import QuotaGuard
+
+NOW = datetime(2026, 12, 10, 3, 0, tzinfo=timezone.utc)
+
+
+def _iso(days_ago):
+    return (NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _item(vid, title, days_ago, lang=None, views="100000"):
+    snippet = {"channelId": "c1", "title": title, "description": "여행 이야기",
+               "tags": ["여행"], "categoryId": "22", "publishedAt": _iso(days_ago),
+               "thumbnails": {"high": {"url": f"http://x/{vid}.jpg"}}}
+    if lang:
+        snippet["defaultAudioLanguage"] = lang
+    return {"id": vid, "snippet": snippet,
+            "statistics": {"viewCount": views, "likeCount": "500"},
+            "contentDetails": {"duration": "PT10M"}}
+
+
+ITEMS = {
+    "v1": _item("v1", "여행 브이로그 최고", 1, "ko"),
+    "v2": _item("v2", "여행 맛집 후기", 2, "ko", views="50000"),
+    "v3": _item("v3", "Totally English Title", 1),
+    "v4": _item("v4", "오래된 여행 영상", 8, "ko"),
+}
+
+
+class FakeYT:
+    def __init__(self, conn, unit_cap=3000):
+        self.guard = QuotaGuard(conn, unit_cap=unit_cap, now=lambda: NOW)
+        self.comment_pages = []
+
+    def categories(self):
+        self.guard.spend("videoCategories")
+        return [("22", "인물")]
+
+    def search_ids(self, category_id, after, before, page_token=None):
+        self.guard.spend("search")
+        return list(ITEMS), None
+
+    def most_popular_ids(self, pages=2):
+        self.guard.spend("videos")
+        return []
+
+    def videos(self, ids):
+        self.guard.spend("videos")
+        return [ITEMS[i] for i in ids if i in ITEMS]
+
+    def channels(self, ids):
+        self.guard.spend("channels")
+        return {"c1": {"title": "채널", "subscribers": 5000}}
+
+    def comments(self, video_id, pages=2):
+        self.comment_pages.append(pages)
+        self.guard.spend("commentThreads")
+        return [{"text": "여행 최고 vs 집이 최고", "likes": 3}]
+
+
+@pytest.fixture
+def conn(tmp_path):
+    return db.connect(str(tmp_path / "t.db"))
+
+
+def _count(conn, table):
+    return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def test_plan_searches_cap():
+    plan = collect.plan_searches([str(i) for i in range(30)], NOW, 80)
+    assert len(plan) == 80
+    assert all(p[0] is None for p in plan[:3])
+    assert plan[0][1] == NOW - timedelta(days=1) and plan[0][2] == NOW
+
+
+def test_run_stores_korean_recent_only(conn):
+    collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    ids = {r["video_id"] for r in conn.execute("SELECT video_id FROM videos")}
+    assert ids == {"v1", "v2"}
+
+
+def test_run_is_idempotent_same_day(conn):
+    collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    stats, kws = _count(conn, "video_stats"), _count(conn, "daily_keywords")
+    collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    assert kws > 0
+    assert (_count(conn, "video_stats"), _count(conn, "daily_keywords")) == (stats, kws)
+
+
+def test_run_never_exceeds_cap(conn):
+    result = collect.run(conn, FakeYT(conn, unit_cap=5), now=NOW,
+                         fetch_hook=lambda v: "훅")
+    assert result["stopped_by_quota"] is True
+    assert result["units_used"] <= 5
+    assert _count(conn, "details") == 2  # analysis still saved
+
+
+def test_run_hook_missing(conn):
+    result = collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=None)
+    rows = conn.execute("SELECT hook_text, keywords_json FROM details").fetchall()
+    assert result["details"] == 2 and len(rows) == 2
+    assert all(r["hook_text"] is None and r["keywords_json"] for r in rows)
+
+
+def test_run_comment_pages_shrink(conn):
+    full = FakeYT(conn)
+    collect.run(conn, full, now=NOW, fetch_hook=None)
+    assert full.comment_pages == [2, 2]
+
+    conn2 = db.connect(":memory:")
+    short = FakeYT(conn2, unit_cap=6)  # 4 used before comments, 2 left < 2 targets x 2
+    collect.run(conn2, short, now=NOW, fetch_hook=None)
+    assert short.comment_pages == [1, 1]
