@@ -20,7 +20,7 @@ def test_connect_creates_schema(tmp_path):
     c = db.connect(str(tmp_path / "a" / "t.db"))
     names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"videos", "video_stats", "channels", "details", "daily_keywords",
-            "categories", "quota_usage"} <= names
+            "categories", "quota_usage", "video_topics"} <= names
 
 
 def test_upsert_stats_is_idempotent(conn):
@@ -81,3 +81,23 @@ def test_connect_uses_env(tmp_path, monkeypatch):
     monkeypatch.setenv("TREND_DB", str(tmp_path / "e" / "x.db"))
     db.connect()
     assert (tmp_path / "e" / "x.db").exists()
+
+
+def test_video_topics_in_snapshot_rows(conn):
+    _seed(conn)
+    db.add_video_topic(conn, "v1", "밸런스게임", "2026-12-10")
+    db.add_video_topic(conn, "v1", "밸런스게임", "2026-12-10")  # idempotent
+    db.add_video_topic(conn, "v1", "토론", "2026-12-10")
+    db.add_video_topic(conn, "v1", "이슈", "2026-12-09")  # other day
+    r = db.snapshot_rows(conn, "2026-12-10")[0]
+    assert sorted(r["topics"]) == ["밸런스게임", "토론"]
+    assert _count_topics(conn) == 3
+
+
+def test_snapshot_rows_topics_empty(conn):
+    _seed(conn)
+    assert db.snapshot_rows(conn, "2026-12-10")[0]["topics"] == []
+
+
+def _count_topics(conn):
+    return conn.execute("SELECT COUNT(*) FROM video_topics").fetchone()[0]

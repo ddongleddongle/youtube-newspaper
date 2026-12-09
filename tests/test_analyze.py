@@ -76,3 +76,12 @@ def test_features():
 def test_trend_keywords():
     pv = [[("연애", 2), ("a1", 1)], [("연애", 1)], [("회사", 3)]]
     assert analyze.trend_keywords(pv) == [("연애", 2)]
+
+
+def test_rank_topic_filter_ignores_category():
+    a = {**_row("a", 1000, 48, cat="10"), "topics": ["밸런스게임"]}
+    b = {**_row("b", 1000, 48, cat="20"), "topics": ["밸런스게임", "토론"]}
+    c = {**_row("c", 1000, 48, cat="10"), "topics": []}
+    out = analyze.rank([a, b, c], topic="밸런스게임", category_id="10", now=NOW)
+    assert {r["video_id"] for r in out} == {"a", "b"}
+    assert [r["video_id"] for r in analyze.rank([a, b, c], topic="토론", now=NOW)] == ["b"]

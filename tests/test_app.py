@@ -6,6 +6,8 @@ from streamlit.testing.v1 import AppTest
 
 from trend import db
 
+import app
+
 APP = Path(__file__).resolve().parent.parent / "app.py"
 
 
@@ -24,7 +26,10 @@ def _add(conn, vid, cat, title, hook, detailed=True, duration=600):
         db.save_detail(conn, vid, "2026-12-10", [["짜장", 3]],
                        [{"text": "짜장파 입니다", "likes": 10}],
                        {"count": 1, "examples": ["짜장파 입니다"]},
-                       hook, {"title_len": 5, "is_short": False})
+                       hook, {"title_len": 5, "has_question": False, "has_number": False,
+                               "has_vs": False, "is_short": duration <= 180,
+                               "duration_sec": duration, "upload_hour_kst": 18,
+                               "category": "음악"})
 
 
 def _populate(path, hook="안녕하세요 첫 30초"):
@@ -185,3 +190,81 @@ def test_app_limits_20_all_50_category(monkeypatch, tmp_path):
     assert cards(top_all) == 20 and cards(cat) == 50
     assert any("TOP20" in h.value for h in _sub(top_all, "롱폼").subheader)
     assert any("교보재 50개" in h.value for h in _sub(cat, "롱폼").subheader)
+
+
+def _topic_conn(path):
+    conn = db.connect(path)
+    db.upsert_category(conn, "10", "음악")
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    _add(conn, "vt", "10", "밸런스 영상", "훅")
+    _add(conn, "vo", "10", "다른 영상", "훅")
+    db.add_video_topic(conn, "vt", "밸런스게임", "2026-12-10")
+    db.replace_daily_keywords(conn, "2026-12-10", "topic:밸런스게임", [("선택", 4)])
+    conn.close()
+
+
+def test_app_topic_tab(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    _topic_conn(path)
+    at = _run(monkeypatch, path)
+    assert not at.exception
+    labels = [t.label for t in at.tabs if t.label not in ("롱폼", "쇼츠")]
+    assert labels == ["전체", "음악", "#밸런스게임"]
+    topic = next(t for t in at.tabs if t.label == "#밸런스게임")
+    text = _titles(_sub(topic, "롱폼"))
+    assert "밸런스 영상" in text and "다른 영상" not in text
+    assert "선택" in _titles(topic)  # keyword line from "topic:밸런스게임"
+
+
+def test_app_topic_tabs_follow_file_order(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)  # topics.txt order: 브이로그, 먹방·맛집 (reverse alphabetical)
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    for vid, topic in (("a", "먹방·맛집"), ("b", "브이로그")):
+        _add(conn, vid, "10", "영상" + vid, "훅")
+        db.add_video_topic(conn, vid, topic, "2026-12-10")
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert not at.exception
+    labels = [t.label for t in at.tabs if t.label.startswith("#")]
+    assert labels == ["#브이로그", "#먹방·맛집"]
+
+
+def test_chips_escape_and_format():
+    html = app.chips([("<b>x</b>", 3), ("짜장", 2)])
+    assert "&lt;b&gt;x&lt;/b&gt;" in html and "<b>x</b>" not in html
+    assert "border-radius:12px" in html and "짜장 <b>2</b>" in html
+
+
+def test_thumbs_line():
+    assert app.thumbs_line(1234) == ":material/thumb_up: 1,234"
+
+
+def test_app_detail_comments_and_chips(monkeypatch, tmp_path):
+    _populate(str(tmp_path / "t.db"))
+    at = _run(monkeypatch, tmp_path / "t.db")
+    assert not at.exception
+    assert any(m.value == ":material/thumb_up: 10" for m in at.markdown)
+    assert any("짜장 <b>3</b>" in m.value for m in at.markdown)
+
+
+def test_describe_features_long():
+    f = {"title_len": 32, "has_question": True, "has_number": True, "has_vs": True,
+         "is_short": False, "duration_sec": 750, "upload_hour_kst": 18,
+         "category": "엔터테인먼트"}
+    row = {"comment_ratio": 0.012, "like_ratio": 0.034}
+    assert app.describe_features(f, row) == [
+        "형식: 롱폼 (12분 30초)", "업로드: 오후 6시", "카테고리: 엔터테인먼트",
+        "제목: 32자 · 질문형 · 숫자 포함 · vs 대결형", "반응: 댓글비율 1.2% · 좋아요비율 3.4%"]
+
+
+def test_describe_features_short_and_live_and_plain():
+    base = {"title_len": 10, "has_question": False, "has_number": False, "has_vs": False,
+            "is_short": True, "duration_sec": 45, "upload_hour_kst": 0, "category": "게임"}
+    row = {"comment_ratio": None, "like_ratio": None}
+    out = app.describe_features(base, row)
+    assert out[0] == "형식: 쇼츠 (45초)" and out[1] == "업로드: 오전 12시"
+    assert out[3] == "제목: 10자 · 특별한 패턴 없음" and out[4] == "반응: 댓글비율 - · 좋아요비율 -"
+    assert app.describe_features({**base, "category": None}, row)[2] == "카테고리: 기타"
+    live = app.describe_features({**base, "duration_sec": 0, "upload_hour_kst": 12}, row)
+    assert live[0] == "형식: 라이브/프리미어" and live[1] == "업로드: 오후 12시"
