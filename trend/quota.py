@@ -25,10 +25,10 @@ class QuotaGuard:
     def quota_day(self):
         return self.now().astimezone(_PT).strftime("%Y-%m-%d")
 
-    def _used(self):
+    def _used(self, day=None):
         row = self.conn.execute(
             "SELECT units, searches FROM quota_usage WHERE quota_day=?",
-            (self.quota_day(),)).fetchone()
+            (day or self.quota_day(),)).fetchone()
         return (row["units"], row["searches"]) if row else (0, 0)
 
     def units_used(self):
@@ -45,19 +45,20 @@ class QuotaGuard:
 
     def spend(self, method):
         cost = COSTS[method]
+        day = self.quota_day()  # read once: check and write must use the same day
         is_search = method == "search"
         # BEGIN IMMEDIATE: check and write are atomic across processes/guards.
         self.conn.commit()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
-            units, searches = self._used()
+            units, searches = self._used(day)
             if units + cost > self.unit_cap or (is_search and searches + 1 > self.search_cap):
                 raise QuotaExceeded(f"{method}: daily quota cap reached")
             self.conn.execute(
                 "INSERT INTO quota_usage(quota_day, units, searches) VALUES(?,?,?) "
                 "ON CONFLICT(quota_day) DO UPDATE SET units=units+excluded.units, "
                 "searches=searches+excluded.searches",
-                (self.quota_day(), cost, 1 if is_search else 0))
+                (day, cost, 1 if is_search else 0))
             self.conn.commit()
         except BaseException:
             self.conn.rollback()

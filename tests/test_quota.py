@@ -82,3 +82,18 @@ def test_unknown_method_raises_keyerror_and_records_nothing(conn):
     with pytest.raises(KeyError):
         g.spend("bogus")
     assert g.units_used() == 0
+
+
+def test_clock_stepping_back_across_midnight_cannot_exceed_cap(conn):
+    day_d = utc(2026, 12, 10, 15, 0)    # PT 12-10
+    day_d1 = utc(2026, 12, 11, 15, 0)   # PT 12-11
+    full = make(conn, now=day_d, unit_cap=3)
+    for _ in range(3):
+        full.spend("videos")
+    times = iter([day_d1])
+    flaky = QuotaGuard(conn, unit_cap=3, now=lambda: next(times, day_d))
+    try:
+        flaky.spend("videos")
+    except QuotaExceeded:
+        pass
+    assert make(conn, now=day_d).units_used() <= 3
