@@ -216,6 +216,20 @@ def test_app_topic_tab(monkeypatch, tmp_path):
     assert "선택" in _titles(topic)  # keyword line from "topic:밸런스게임"
 
 
+def test_app_topic_tabs_follow_file_order(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)  # topics.txt order: 브이로그, 먹방·맛집 (reverse alphabetical)
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    for vid, topic in (("a", "먹방·맛집"), ("b", "브이로그")):
+        _add(conn, vid, "10", "영상" + vid, "훅")
+        db.add_video_topic(conn, vid, topic, "2026-12-10")
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert not at.exception
+    labels = [t.label for t in at.tabs if t.label.startswith("#")]
+    assert labels == ["#브이로그", "#먹방·맛집"]
+
+
 def test_chips_escape_and_format():
     html = app.chips([("<b>x</b>", 3), ("짜장", 2)])
     assert "&lt;b&gt;x&lt;/b&gt;" in html and "<b>x</b>" not in html
@@ -251,5 +265,6 @@ def test_describe_features_short_and_live_and_plain():
     out = app.describe_features(base, row)
     assert out[0] == "형식: 쇼츠 (45초)" and out[1] == "업로드: 오전 12시"
     assert out[3] == "제목: 10자 · 특별한 패턴 없음" and out[4] == "반응: 댓글비율 - · 좋아요비율 -"
+    assert app.describe_features({**base, "category": None}, row)[2] == "카테고리: 기타"
     live = app.describe_features({**base, "duration_sec": 0, "upload_hour_kst": 12}, row)
     assert live[0] == "형식: 라이브/프리미어" and live[1] == "업로드: 오후 12시"

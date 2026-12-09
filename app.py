@@ -1,10 +1,12 @@
 import html
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import streamlit as st
 
 from trend import analyze, db
+from trend.topics import load_topics
 
 UPLOAD_DAYS = {"1일 이내": 1, "3일 이내": 3, "7일 이내": 7}
 
@@ -47,7 +49,7 @@ def describe_features(features, row):
                                          ("has_vs", "vs 대결형")) if f.get(key)]
     return [f"형식: {form}",
             f"업로드: {'오전' if hour < 12 else '오후'} {hour % 12 or 12}시",
-            f"카테고리: {f['category']}",
+            f"카테고리: {f['category'] or '기타'}",
             " · ".join([f"제목: {f['title_len']}자", *(patterns or ["특별한 패턴 없음"])]),
             f"반응: 댓글비율 {pct(row.get('comment_ratio'))} · "
             f"좋아요비율 {pct(row.get('like_ratio'))}"]
@@ -136,12 +138,16 @@ def main():
             cats.setdefault(r["category_id"], r["category_title"] or r["category_id"])
     if any(not r["category_id"] for r in rows):
         cats[""] = "기타"
-    topic_names = sorted({t for r in rows for t in r["topics"]})
+    present = {t for r in rows for t in r["topics"]}
+    file_order = [n for n, _ in load_topics(str(Path(__file__).parent / "topics.txt"))]
+    topic_names = [n for n in file_order if n in present]
+    topic_names += sorted(present - set(topic_names))  # dropped from the file but stored
     tabs = st.tabs(["전체", *cats.values(), *[f"#{t}" for t in topic_names]])
-    entries = [(None, None), *cats.items(), *[(t, None) for t in topic_names]]
-    for tab, (cid, _) in zip(tabs, entries):
+    entries = [("cat", None), *[("cat", c) for c in cats],
+               *[("topic", t) for t in topic_names]]
+    for tab, (kind, cid) in zip(tabs, entries):
         with tab:
-            if cid in topic_names:
+            if kind == "topic":
                 tab_body(conn, snap, rows, f"topic_{topic_names.index(cid)}", None, now,
                          topic=cid)
                 continue

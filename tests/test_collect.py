@@ -113,16 +113,25 @@ def test_topic_searches_and_video_topics_stored(conn):
 
 def test_topic_detail_targets_and_keywords(conn):
     class TYT(MixedYT):
+        def __init__(self, conn):
+            super().__init__(conn, 0, 0)
+            for i in range(30):  # high-view non-topic longs fill overall/category top 20
+                self.items[f"h{i}"] = _item(f"h{i}", f"여행 영상 h{i}", 1, "ko",
+                                            views=str(900000 + i * 1000))
+            for i in range(15):  # topic-only longs, lower views
+                self.items[f"t{i}"] = _item(f"t{i}", f"여행 영상 t{i}", 1, "ko",
+                                            views=str(100000 + i * 1000))
+
         def search_ids(self, category_id, after, before, page_token=None, q=None):
             self.guard.spend("search")
             if q:
-                return [i for i in self.items if i.startswith("l")][:15], None
-            return [i for i in self.items if i.startswith("s")][:1], None
+                return [i for i in self.items if i.startswith("t")], None
+            return [i for i in self.items if i.startswith("h")], None
 
-    yt = TYT(conn, 3, 30)
+    yt = TYT(conn)
     collect.run(conn, yt, now=NOW, fetch_hook=None, topics=[("토픽", "x")])
-    # topic longs top 10 by views are commented even outside overall top 20 only if listed
-    assert {f"l{i}" for i in range(5, 15)} <= set(yt.commented)
+    assert {f"t{i}" for i in range(5, 15)} <= set(yt.commented)
+    assert not {f"t{i}" for i in range(5)} & set(yt.commented)
     assert conn.execute("SELECT COUNT(*) FROM daily_keywords WHERE category_id=?",
                         ("topic:토픽",)).fetchone()[0] > 0
 
