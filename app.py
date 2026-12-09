@@ -5,7 +5,6 @@ import streamlit as st
 
 from trend import analyze, db
 
-SHORTS = {"포함": "all", "제외": "exclude", "만": "only"}
 UPLOAD_DAYS = {"1일 이내": 1, "3일 이내": 3, "7일 이내": 7}
 
 
@@ -51,18 +50,24 @@ def tab_body(conn, snap, rows, tab_id, category_id, now):
     kws = db.daily_keywords(conn, snap, category_id or tab_id)
     if kws:
         st.markdown("**트렌드 키워드** " + " ".join(f"{w}({n})" for w, n in kws))
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3 = st.columns(3)
     sort = c1.selectbox("정렬", list(analyze.SORTS), key=f"sort_{tab_id}")
     days = c2.selectbox("업로드", list(UPLOAD_DAYS), index=2, key=f"days_{tab_id}")
-    shorts = c3.selectbox("쇼츠", list(SHORTS), key=f"shorts_{tab_id}")
-    min_subs = c4.number_input("최소 구독자", min_value=0, value=1000, step=1000,
+    min_subs = c3.number_input("최소 구독자", min_value=0, value=1000, step=1000,
                                key=f"subs_{tab_id}")
-    top = analyze.rank(rows, sort=sort, max_age_days=UPLOAD_DAYS[days],
-                       shorts=SHORTS[shorts], min_subs=min_subs,
-                       category_id=category_id, now=now)
-    st.subheader("교보재 TOP10")
-    for r in top:
-        card(r)
+    overall = tab_id == "all"
+    limit = 20 if overall else 50
+    for sub, shorts in zip(st.tabs(["롱폼", "쇼츠"]), ("exclude", "only")):
+        with sub:
+            top = analyze.rank(rows, sort=sort, max_age_days=UPLOAD_DAYS[days],
+                               shorts=shorts, min_subs=min_subs,
+                               category_id=category_id, limit=limit, now=now)
+            if not top:
+                st.caption("해당 영상 없음")
+                continue
+            st.subheader("TOP20" if overall else f"교보재 {len(top)}개")
+            for r in top:
+                card(r)
 
 
 def main():

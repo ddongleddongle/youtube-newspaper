@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -66,13 +67,15 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
 
     # 1. categories
     categories = attempt(yt.categories, default=[])
+    log.info("[1/7] 카테고리 %d개", len(categories))
     for cid, title in categories:
         db.upsert_category(conn, cid, title)
 
     # 2. candidate ids
     candidates, tokens = [], {}
     plan = plan_searches([c for c, _ in categories], now, guard.remaining_searches())
-    for cid, after, before in plan:
+    for i, (cid, after, before) in enumerate(plan, 1):
+        log.info("[2/7] 검색 %d/%d", i, len(plan))
         ids, token = attempt(yt.search_ids, cid, after, before, default=([], None))
         candidates += ids
         if cid is None:
@@ -82,14 +85,18 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
             ids, _ = attempt(yt.search_ids, None, after, before, page_token=token,
                              default=([], None))
             candidates += ids
-    candidates += attempt(yt.most_popular_ids, default=[])
+    popular = attempt(yt.most_popular_ids, default=[])
+    candidates += popular
+    log.info("[2/7] 인기 목록 %d개", len(popular))
 
     # 3. videos -> korean, uploaded within 7 days
     week_ago = now - timedelta(days=7)
     ids = list(dict.fromkeys(candidates + db.recent_video_ids(conn, _iso(week_ago))))
     stored = []
     items = []
-    for chunk in _chunks(ids):  # per chunk, so a mid-way stop keeps paid-for chunks
+    id_chunks = _chunks(ids)
+    for i, chunk in enumerate(id_chunks, 1):  # per chunk: a mid-way stop keeps paid chunks
+        log.info("[3/7] 영상 정보 청크 %d/%d", i, len(id_chunks))
         items += attempt(yt.videos, chunk, default=[])
     for item in items:
         v = _video_dict(item)
@@ -103,28 +110,41 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
                         int(st["commentCount"]) if "commentCount" in st else None)
         stored.append(v)
 
+    log.info("[3/7] 저장 %d개 (한국어·7일 이내)", len(stored))
+
     # 4. channels
     channel_ids = list(dict.fromkeys(v["channel_id"] for v in stored))
-    for chunk in _chunks(channel_ids):
+    ch_chunks = _chunks(channel_ids)
+    for i, chunk in enumerate(ch_chunks, 1):
+        log.info("[4/7] 채널 청크 %d/%d", i, len(ch_chunks))
         for chid, ch in attempt(yt.channels, chunk, default={}).items():
             db.upsert_channel(conn, chid, ch["title"], ch["subscribers"])
 
-    # 5. detail targets: overall top 10 + per-category top 10
+    # 5. detail targets: overall long+shorts top 20 each, per category top 10 each
     rows = db.snapshot_rows(conn, snap_date)
-    groups = {"all": analyze.rank(rows, limit=10, now=now)}
+
+    def top(limit, category_id=None):
+        return [r for shorts in ("exclude", "only") for r in analyze.rank(
+            rows, shorts=shorts, category_id=category_id, limit=limit, now=now)]
+
+    groups = {"all": top(20)}
     for cid in {r["category_id"] for r in rows if r["category_id"]}:
-        groups[cid] = analyze.rank(rows, category_id=cid, limit=10, now=now)
+        groups[cid] = top(10, cid)
     targets = {r["video_id"]: r for g in groups.values() for r in g}
+    log.info("[5/7] 상세 분석 대상 %d개", len(targets))
 
     # 6. comments + hook (halve comment depth if the budget is tight)
     pages = 1 if guard.remaining_units() < len(targets) * 2 else 2
     comments, hooks = {}, {}
-    for vid, r in targets.items():
+    for i, (vid, r) in enumerate(targets.items(), 1):
+        log.info("[6/7] 상세 분석 %d/%d %s", i, len(targets), vid)
         comments[vid] = attempt(yt.comments, vid, pages=pages, default=None)
         if comments[vid] is None and r["keywords"] is not None:
             continue  # fetch skipped/failed: keep the stored detail
         comments[vid] = comments[vid] or []
         hooks[vid] = fetch_hook(vid) if fetch_hook else None
+
+    log.info("[6/7] 자막 성공 %d/%d", sum(1 for h in hooks.values() if h), len(targets))
 
     # 7. analyze + save details
     keywords = {}
@@ -145,10 +165,13 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
                                         r["category_title"]))
 
     # 8. trend keywords
+    log.info("[7/7] 키워드 저장")
     for cid, group in groups.items():
         db.replace_daily_keywords(conn, snap_date, cid, analyze.trend_keywords(
             [keywords[r["video_id"]] for r in group]))
 
+    log.info("사용량: units=%d/%d, 검색=%d/%d", guard.units_used(), guard.unit_cap,
+             guard.searches_used(), guard.search_cap)
     return {"snap_date": snap_date, "candidates": len(ids), "stored": len(stored),
             "details": len(targets), "units_used": guard.units_used() - units_before,
             "searches_used": guard.searches_used() - searches_before,
@@ -159,8 +182,12 @@ def main():
     from dotenv import load_dotenv
 
     os.makedirs("data", exist_ok=True)
-    logging.basicConfig(filename="data/collect.log", level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    handlers = [logging.FileHandler("data/collect.log", encoding="utf-8"),
+                logging.StreamHandler(sys.stdout)]
+    for h in handlers:
+        h.setFormatter(fmt)
+    logging.basicConfig(handlers=handlers, level=logging.INFO, force=True)
     load_dotenv()
     key = os.environ.get("YOUTUBE_API_KEY")
     if not key:

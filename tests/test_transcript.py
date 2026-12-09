@@ -47,3 +47,15 @@ def test_default_fetch_uses_http_client_with_timeout(monkeypatch):
                         lambda self, method, url, **kw: seen.update(kw))
     captured["client"].get("http://example.invalid")
     assert seen["timeout"] == 20
+
+
+def test_hook_failure_is_logged(caplog):
+    import logging
+
+    def boom(vid):
+        raise ValueError("boom")
+
+    with caplog.at_level(logging.WARNING, logger="trend.transcript"):
+        assert transcript.hook_text("abc123", fetch=boom) is None
+    assert any("ValueError" in r.getMessage() and "abc123" in r.getMessage()
+               and r.levelno == logging.WARNING for r in caplog.records)
