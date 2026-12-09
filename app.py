@@ -13,15 +13,20 @@ def pct(x):
     return f"{x * 100:.1f}%" if x is not None else "-"
 
 
+def num(x, fmt):
+    return format(x, fmt) if x is not None else "-"
+
+
 def card(r):
     left, right = st.columns([1, 4])
-    left.image(r["thumbnail_url"])
+    if r["thumbnail_url"]:
+        left.image(r["thumbnail_url"])
     with right:
         st.markdown(f"**[{r['title']}](https://youtu.be/{r['video_id']})**")
         st.markdown(
-            f"하루평균 {r['daily_ratio']:.1f}x | 배수 {r['ratio']:.1f}x | "
-            f"{int(r['age_days'])}일 전 | {r['channel_title']}"
-            f"(구독 {r['subscribers']:,}) | 조회 {r['views']:,} | "
+            f"하루평균 {num(r['daily_ratio'], '.1f')}x | 배수 {num(r['ratio'], '.1f')}x | "
+            f"{int(r['age_days'])}일 전 | {r['channel_title'] or '-'}"
+            f"(구독 {num(r['subscribers'], ',')}) | 조회 {r['views']:,} | "
             f"댓글비율 {pct(r['comment_ratio'])}")
         with st.expander("상세"):
             detail(r)

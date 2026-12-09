@@ -65,3 +65,21 @@ def test_app_no_hook_shows_message(monkeypatch, tmp_path):
     at = _run(monkeypatch, tmp_path / "t.db")
     assert not at.exception
     assert any("자막 없음" in m.value for m in at.markdown)
+
+
+def test_app_none_metrics_and_thumbnail(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    db.upsert_category(conn, "10", "음악")
+    db.upsert_channel(conn, "ch10", None, None)
+    _add(conn, "v1", "10", "구독자 비공개 영상", "훅")
+    conn.execute("UPDATE videos SET thumbnail_url=NULL")
+    conn.commit()
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert not at.exception
+    at.number_input(key="subs_all").set_value(0)
+    at.selectbox(key="sort_all").select("조회수")
+    at.run()
+    assert not at.exception
+    assert "구독자 비공개 영상" in " ".join(m.value for m in at.markdown)
