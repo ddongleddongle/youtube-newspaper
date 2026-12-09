@@ -78,7 +78,7 @@ def features(title, duration_sec, published_at, category_title):
 
 
 def rank(rows, sort="하루평균배수", max_age_days=7, shorts="all", min_subs=1000,
-         min_views=10000, category_id=None, limit=10, now=None):
+         min_views=10000, category_id=None, limit=10, now=None, topic=None):
     now = now or datetime.now(timezone.utc)
     key = SORTS[sort]
     out = []
@@ -91,7 +91,8 @@ def rank(rows, sort="하루평균배수", max_age_days=7, shorts="all", min_subs
                 or (r["subscribers"] or 0) < min_subs
                 or (shorts == "exclude" and is_short)
                 or (shorts == "only" and not is_short)
-                or (category_id and r["category_id"] != category_id)):
+                or (topic and topic not in r["topics"])
+                or (not topic and category_id and r["category_id"] != category_id)):
             continue
         merged = {**r, **m}
         if merged[key] is not None:

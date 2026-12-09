@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS daily_keywords(
   snap_date TEXT, category_id TEXT, keyword TEXT, count INTEGER,
   PRIMARY KEY(snap_date, category_id, keyword));
 CREATE TABLE IF NOT EXISTS categories(category_id TEXT PRIMARY KEY, title TEXT);
+CREATE TABLE IF NOT EXISTS video_topics(
+  video_id TEXT, topic TEXT, snap_date TEXT,
+  PRIMARY KEY(video_id, topic, snap_date));
 CREATE TABLE IF NOT EXISTS quota_usage(
   quota_day TEXT PRIMARY KEY, units INTEGER, searches INTEGER);
 """
@@ -61,6 +64,12 @@ def upsert_channel(conn, channel_id, title, subscribers):
 
 def upsert_category(conn, category_id, title):
     conn.execute("INSERT OR REPLACE INTO categories VALUES(?,?)", (category_id, title))
+    conn.commit()
+
+
+def add_video_topic(conn, video_id, topic, snap_date):
+    conn.execute("INSERT OR IGNORE INTO video_topics VALUES(?,?,?)",
+                 (video_id, topic, snap_date))
     conn.commit()
 
 
@@ -112,9 +121,14 @@ def snapshot_rows(conn, snap_date):
            LEFT JOIN categories cat ON cat.category_id = v.category_id
            LEFT JOIN details d ON d.video_id = v.video_id
            WHERE s.snap_date = ?""", (snap_date,)).fetchall()
+    topics = {}
+    for t in conn.execute("SELECT video_id, topic FROM video_topics WHERE snap_date=?",
+                          (snap_date,)):
+        topics.setdefault(t["video_id"], []).append(t["topic"])
     out = []
     for r in rows:
         d = dict(r)
+        d["topics"] = topics.get(d["video_id"], [])
         for name in ("keywords", "top_comments", "divided", "features"):
             d[name] = _load(d.pop(name + "_json"))
         out.append(d)

@@ -10,6 +10,7 @@ import requests
 
 from trend import analyze, db
 from trend.quota import QuotaExceeded, QuotaGuard
+from trend.topics import load_topics
 from trend.transcript import TranscriptBlocked, hook_text
 from trend.youtube import YouTube, YouTubeError
 
@@ -20,10 +21,12 @@ HOOK_DELAY_SEC = 2.0
 log = logging.getLogger("trend.collect")
 
 
-def plan_searches(category_ids, now, cap):
+def plan_searches(category_ids, now, cap, topics=()):
+    """(kind, key, after, before): overall, then each topic, then each category."""
     bands = [(now - timedelta(days=hi), now - timedelta(days=lo)) for lo, hi in BANDS]
-    plan = [(None, a, b) for a, b in bands]
-    plan += [(c, a, b) for c in category_ids for a, b in bands]
+    plan = [("all", None, a, b) for a, b in bands]
+    plan += [("topic", t, a, b) for t in topics for a, b in bands]
+    plan += [("category", c, a, b) for c in category_ids for a, b in bands]
     return plan[:cap]
 
 
@@ -48,8 +51,9 @@ def _video_dict(item):
             "audio_lang": s.get("defaultAudioLanguage"), "thumbnail_url": thumb}
 
 
-def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep):
+def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None):
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    topic_queries = dict(topics or [])
     guard = yt.guard
     snap_date = now.astimezone(_KST).strftime("%Y-%m-%d")
     units_before, searches_before = guard.units_used(), guard.searches_used()
@@ -75,14 +79,22 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep):
         db.upsert_category(conn, cid, title)
 
     # 2. candidate ids
-    candidates, tokens = [], {}
-    plan = plan_searches([c for c, _ in categories], now, guard.remaining_searches())
-    for i, (cid, after, before) in enumerate(plan, 1):
-        log.info("[2/7] 검색 %d/%d", i, len(plan))
-        ids, token = attempt(yt.search_ids, cid, after, before, default=([], None))
+    candidates, tokens, topic_ids = [], {}, {}
+    plan = plan_searches([c for c, _ in categories], now, guard.remaining_searches(),
+                         topic_queries)
+    for i, (kind, key, after, before) in enumerate(plan, 1):
+        if kind == "topic":
+            log.info("[2/7] 검색 %d/%d (주제: %s)", i, len(plan), key)
+            ids, token = attempt(yt.search_ids, None, after, before, q=topic_queries[key],
+                                 default=([], None))
+            for vid in ids:
+                topic_ids.setdefault(vid, set()).add(key)
+        else:
+            log.info("[2/7] 검색 %d/%d", i, len(plan))
+            ids, token = attempt(yt.search_ids, key, after, before, default=([], None))
+            if kind == "all":
+                tokens[(after, before)] = token
         candidates += ids
-        if cid is None:
-            tokens[(after, before)] = token
     for (after, before), token in tokens.items():
         if token and guard.remaining_searches() > 0:
             log.info("[2/7] 검색 (다음 페이지)")
@@ -112,6 +124,8 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep):
         db.upsert_stats(conn, v["video_id"], snap_date, int(st.get("viewCount", 0)),
                         int(st["likeCount"]) if "likeCount" in st else None,
                         int(st["commentCount"]) if "commentCount" in st else None)
+        for topic in sorted(topic_ids.get(v["video_id"], ())):
+            db.add_video_topic(conn, v["video_id"], topic, snap_date)
         stored.append(v)
 
     log.info("[3/7] 저장 %d개 (한국어·7일 이내)", len(stored))
@@ -124,16 +138,19 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep):
         for chid, ch in attempt(yt.channels, chunk, default={}).items():
             db.upsert_channel(conn, chid, ch["title"], ch["subscribers"])
 
-    # 5. detail targets: overall long+shorts top 20 each, per category top 10 each
+    # 5. detail targets: overall long+shorts top 20 each, per category/topic top 10 each
     rows = db.snapshot_rows(conn, snap_date)
 
-    def top(limit, category_id=None):
+    def top(limit, category_id=None, topic=None):
         return [r for shorts in ("exclude", "only") for r in analyze.rank(
-            rows, shorts=shorts, category_id=category_id, limit=limit, now=now)]
+            rows, shorts=shorts, category_id=category_id, topic=topic, limit=limit,
+            now=now)]
 
     groups = {"all": top(20)}
     for cid in {r["category_id"] for r in rows if r["category_id"]}:
         groups[cid] = top(10, cid)
+    for name in topic_queries:
+        groups["topic:" + name] = top(10, topic=name)
     targets = {r["video_id"]: r for g in groups.values() for r in g}
     log.info("[5/7] 상세 분석 대상 %d개", len(targets))
 
@@ -220,7 +237,7 @@ def main():
         raise SystemExit("YOUTUBE_API_KEY가 .env에 없습니다")
     try:
         conn = db.connect()
-        result = run(conn, YouTube(key, QuotaGuard(conn)))
+        result = run(conn, YouTube(key, QuotaGuard(conn)), topics=load_topics())
     except Exception:
         log.exception("collect crashed")
         raise

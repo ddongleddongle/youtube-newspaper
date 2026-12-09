@@ -40,7 +40,7 @@ class FakeYT:
         self.guard.spend("videoCategories")
         return [("22", "인물")]
 
-    def search_ids(self, category_id, after, before, page_token=None):
+    def search_ids(self, category_id, after, before, page_token=None, q=None):
         self.guard.spend("search")
         return list(ITEMS), None
 
@@ -74,8 +74,66 @@ def _count(conn, table):
 def test_plan_searches_cap():
     plan = collect.plan_searches([str(i) for i in range(30)], NOW, 80)
     assert len(plan) == 80
-    assert all(p[0] is None for p in plan[:3])
-    assert plan[0][1] == NOW - timedelta(days=1) and plan[0][2] == NOW
+    assert all(p[0] == "all" for p in plan[:3])
+    assert plan[0][2] == NOW - timedelta(days=1) and plan[0][3] == NOW
+
+
+def test_plan_searches_order_with_topics():
+    plan = collect.plan_searches(["10", "20"], NOW, 80, topics=["가", "나"])
+    assert [(k, key) for k, key, _, _ in plan] == (
+        [("all", None)] * 3 + [("topic", "가")] * 3 + [("topic", "나")] * 3
+        + [("category", "10")] * 3 + [("category", "20")] * 3)
+    assert len(collect.plan_searches(["10"], NOW, 5, topics=["가"])) == 5
+    assert collect.plan_searches(["10"], NOW, 5, topics=["가"])[-1][:2] == ("topic", "가")
+
+
+TOPICS = [("밸런스", "밸런스게임|vs"), ("먹방", "먹방")]
+
+
+class TopicYT(FakeYT):
+    def __init__(self, conn):
+        super().__init__(conn)
+        self.queries = []
+
+    def search_ids(self, category_id, after, before, page_token=None, q=None):
+        self.guard.spend("search")
+        self.queries.append((category_id, q))
+        if q == "밸런스게임|vs":
+            return ["v1", "v3", "v4"], None  # v3 not Korean, v4 too old
+        return [], None
+
+
+def test_topic_searches_and_video_topics_stored(conn):
+    yt = TopicYT(conn)
+    collect.run(conn, yt, now=NOW, fetch_hook=None, topics=TOPICS)
+    assert (None, "밸런스게임|vs") in yt.queries and (None, "먹방") in yt.queries
+    rows = conn.execute("SELECT video_id, topic, snap_date FROM video_topics").fetchall()
+    assert {tuple(r) for r in rows} == {("v1", "밸런스", "2026-12-10")}
+
+
+def test_topic_detail_targets_and_keywords(conn):
+    class TYT(MixedYT):
+        def search_ids(self, category_id, after, before, page_token=None, q=None):
+            self.guard.spend("search")
+            if q:
+                return [i for i in self.items if i.startswith("l")][:15], None
+            return [i for i in self.items if i.startswith("s")][:1], None
+
+    yt = TYT(conn, 3, 30)
+    collect.run(conn, yt, now=NOW, fetch_hook=None, topics=[("토픽", "x")])
+    # topic longs top 10 by views are commented even outside overall top 20 only if listed
+    assert {f"l{i}" for i in range(5, 15)} <= set(yt.commented)
+    assert conn.execute("SELECT COUNT(*) FROM daily_keywords WHERE category_id=?",
+                        ("topic:토픽",)).fetchone()[0] > 0
+
+
+def test_run_logs_topic_progress(conn, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="trend.collect"):
+        collect.run(conn, TopicYT(conn), now=NOW, fetch_hook=None, topics=TOPICS)
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "(주제: 밸런스)" in text
 
 
 def test_run_stores_korean_recent_only(conn):
@@ -134,7 +192,7 @@ def test_rerun_with_exhausted_quota_keeps_earlier_details(conn):
 
 def test_earlier_chunks_survive_quota_stop(conn):
     class ManyYT(FakeYT):
-        def search_ids(self, category_id, after, before, page_token=None):
+        def search_ids(self, category_id, after, before, page_token=None, q=None):
             self.guard.spend("search")
             return [f"x{i}" for i in range(120)], None
 
@@ -215,7 +273,7 @@ class MixedYT(FakeYT):
                 self.items[f"{kind}{i}"] = it
         self.commented = []
 
-    def search_ids(self, category_id, after, before, page_token=None):
+    def search_ids(self, category_id, after, before, page_token=None, q=None):
         self.guard.spend("search")
         return list(self.items), None
 

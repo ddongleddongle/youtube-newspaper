@@ -102,6 +102,9 @@ def test_search_params(tmp_path):
     assert guard.searches_used() == 1
     yt.search_ids("10", a, b)
     assert s.calls[1][1]["videoCategoryId"] == "10"
+    assert "q" not in p and "q" not in s.calls[1][1]
+    yt.search_ids(None, a, b, q="밸런스게임|vs")
+    assert s.calls[2][1]["q"] == "밸런스게임|vs"
 
 
 def test_categories_assignable_only(tmp_path):

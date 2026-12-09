@@ -37,12 +37,14 @@ class YouTube:
             raise YouTubeError(resp.status_code, reason)
         return resp.json()
 
-    def search_ids(self, category_id, after, before, page_token=None):
+    def search_ids(self, category_id, after, before, page_token=None, q=None):
         params = {"part": "id", "type": "video", "regionCode": "KR",
                   "relevanceLanguage": "ko", "order": "viewCount", "maxResults": 50,
                   "publishedAfter": _rfc3339(after), "publishedBefore": _rfc3339(before)}
         if category_id:
             params["videoCategoryId"] = category_id
+        if q:
+            params["q"] = q
         if page_token:
             params["pageToken"] = page_token
         data = self._get("search", "search", params)
