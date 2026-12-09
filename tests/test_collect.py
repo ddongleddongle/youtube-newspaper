@@ -116,3 +116,33 @@ def test_run_comment_pages_shrink(conn):
     short = FakeYT(conn2, unit_cap=6)  # 4 used before comments, 2 left < 2 targets x 2
     collect.run(conn2, short, now=NOW, fetch_hook=None)
     assert short.comment_pages == [1, 1]
+
+
+def test_rerun_with_exhausted_quota_keeps_earlier_details(conn):
+    first = collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+
+    def snapshot():
+        return ([tuple(r) for r in conn.execute("SELECT * FROM details ORDER BY video_id")],
+                [tuple(r) for r in conn.execute("SELECT * FROM daily_keywords ORDER BY 1,2,3")])
+
+    before = snapshot()
+    again = collect.run(conn, FakeYT(conn, unit_cap=first["units_used"]), now=NOW,
+                        fetch_hook=lambda v: "훅")
+    assert again["stopped_by_quota"] is True
+    assert before[1] and snapshot() == before
+
+
+def test_earlier_chunks_survive_quota_stop(conn):
+    class ManyYT(FakeYT):
+        def search_ids(self, category_id, after, before, page_token=None):
+            self.guard.spend("search")
+            return [f"x{i}" for i in range(120)], None
+
+        def videos(self, ids):
+            self.guard.spend("videos")
+            return [_item(i, f"여행 영상 {i}", 1, "ko") for i in ids]
+
+    # categories 1 + popular 1 + two 50-id chunks = 4; third chunk is refused
+    result = collect.run(conn, ManyYT(conn, unit_cap=4), now=NOW, fetch_hook=None)
+    assert result["stopped_by_quota"] is True and result["stored"] == 100
+    assert _count(conn, "videos") == 100

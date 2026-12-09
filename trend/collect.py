@@ -25,6 +25,10 @@ def _iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _chunks(items, n=50):
+    return [items[i:i + n] for i in range(0, len(items), n)]
+
+
 def _video_dict(item):
     s = item["snippet"]
     thumbs = s.get("thumbnails", {})
@@ -82,7 +86,10 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
     week_ago = now - timedelta(days=7)
     ids = list(dict.fromkeys(candidates + db.recent_video_ids(conn, _iso(week_ago))))
     stored = []
-    for item in attempt(yt.videos, ids, default=[]) if ids else []:
+    items = []
+    for chunk in _chunks(ids):  # per chunk, so a mid-way stop keeps paid-for chunks
+        items += attempt(yt.videos, chunk, default=[])
+    for item in items:
         v = _video_dict(item)
         if v["published_at"] < _iso(week_ago) or not analyze.is_korean(
                 v["title"], v["audio_lang"]):
@@ -96,9 +103,9 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
 
     # 4. channels
     channel_ids = list(dict.fromkeys(v["channel_id"] for v in stored))
-    for chid, ch in (attempt(yt.channels, channel_ids, default={}) if channel_ids
-                     else {}).items():
-        db.upsert_channel(conn, chid, ch["title"], ch["subscribers"])
+    for chunk in _chunks(channel_ids):
+        for chid, ch in attempt(yt.channels, chunk, default={}).items():
+            db.upsert_channel(conn, chid, ch["title"], ch["subscribers"])
 
     # 5. detail targets: overall top 10 + per-category top 10
     rows = db.snapshot_rows(conn, snap_date)
@@ -110,13 +117,19 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
     # 6. comments + hook (halve comment depth if the budget is tight)
     pages = 1 if guard.remaining_units() < len(targets) * 2 else 2
     comments, hooks = {}, {}
-    for vid in targets:
-        comments[vid] = attempt(yt.comments, vid, pages=pages, default=[])
+    for vid, r in targets.items():
+        comments[vid] = attempt(yt.comments, vid, pages=pages, default=None)
+        if comments[vid] is None and r["keywords"] is not None:
+            continue  # fetch skipped/failed: keep the stored detail
+        comments[vid] = comments[vid] or []
         hooks[vid] = fetch_hook(vid) if fetch_hook else None
 
     # 7. analyze + save details
     keywords = {}
     for vid, r in targets.items():
+        if vid not in hooks:
+            keywords[vid] = r["keywords"]
+            continue
         texts = [c["text"] for c in comments[vid]]
         tags = " ".join(json.loads(r["tags_json"] or "[]"))
         keywords[vid] = analyze.extract_keywords(
