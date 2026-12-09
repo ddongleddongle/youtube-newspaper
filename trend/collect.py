@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -9,11 +10,13 @@ import requests
 
 from trend import analyze, db
 from trend.quota import QuotaExceeded, QuotaGuard
-from trend.transcript import hook_text
+from trend.transcript import TranscriptBlocked, hook_text
 from trend.youtube import YouTube, YouTubeError
 
 BANDS = [(0, 1), (1, 3), (3, 7)]  # days back from now: [now-hi, now-lo]
 _KST = ZoneInfo("Asia/Seoul")
+HOOK_LIMIT = 40  # transcripts per run: gentle on YouTube
+HOOK_DELAY_SEC = 2.0
 log = logging.getLogger("trend.collect")
 
 
@@ -45,7 +48,7 @@ def _video_dict(item):
             "audio_lang": s.get("defaultAudioLanguage"), "thumbnail_url": thumb}
 
 
-def run(conn, yt, now=None, fetch_hook=hook_text):
+def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep):
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     guard = yt.guard
     snap_date = now.astimezone(_KST).strftime("%Y-%m-%d")
@@ -137,17 +140,36 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
     # 6. comments + hook (halve comment depth if the budget is tight)
     pages = 1 if guard.remaining_units() < len(targets) * 2 else 2
     comments, hooks = {}, {}
+    hook_ids = [r["video_id"] for r in groups["all"]][:HOOK_LIMIT] if fetch_hook else []
+    attempts = successes = skipped = 0
+    blocked = False
     for i, (vid, r) in enumerate(targets.items(), 1):
         log.info("[6/7] 상세 분석 %d/%d %s", i, len(targets), vid)
         comments[vid] = attempt(yt.comments, vid, pages=pages, default=None)
         if comments[vid] is None and r["keywords"] is not None:
             continue  # fetch skipped/failed: keep the stored detail
         comments[vid] = comments[vid] or []
-        hooks[vid] = fetch_hook(vid) if fetch_hook else None
+        hooks[vid] = r["hook_text"]  # keep the stored hook unless refetched below
+        if vid not in hook_ids:
+            continue
+        if blocked:
+            skipped += 1
+            continue
+        if attempts:
+            sleep(HOOK_DELAY_SEC)
+        attempts += 1
+        log.info("[6/7] 자막 %d/%d", attempts, len(hook_ids))
+        try:
+            hooks[vid] = fetch_hook(vid)
+        except TranscriptBlocked:
+            blocked = True
+            log.warning("자막 차단 — 오늘은 자막 수집 중단")
+            continue
+        successes += bool(hooks[vid])
 
-    log.info("[6/7] 자막 성공 %d/%d", sum(1 for h in hooks.values() if h), len(hooks))
-    if len(targets) > len(hooks):
-        log.info("[6/7] 자막 시도 안 함(건너뜀) %d개", len(targets) - len(hooks))
+    log.info("[6/7] 자막 성공 %d/%d", successes, attempts)
+    if blocked:
+        log.info("[6/7] 자막 차단으로 %d개 건너뜀", skipped)
 
     # 7. analyze + save details
     keywords = {}
