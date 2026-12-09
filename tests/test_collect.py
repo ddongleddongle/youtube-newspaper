@@ -199,3 +199,96 @@ def _flush_logs():
         h.flush()
         logging.getLogger().removeHandler(h)
         h.close()
+
+
+class MixedYT(FakeYT):
+    """n_short shorts + n_long long videos, all in category 22, distinct views."""
+
+    def __init__(self, conn, n_short, n_long):
+        super().__init__(conn)
+        self.items = {}
+        for kind, n, dur in (("s", n_short, "PT2M"), ("l", n_long, "PT10M")):
+            for i in range(n):
+                it = _item(f"{kind}{i}", f"여행 영상 {kind}{i}", 1, "ko",
+                           views=str(100000 + i * 1000))
+                it["contentDetails"]["duration"] = dur
+                self.items[f"{kind}{i}"] = it
+        self.commented = []
+
+    def search_ids(self, category_id, after, before, page_token=None):
+        self.guard.spend("search")
+        return list(self.items), None
+
+    def videos(self, ids):
+        self.guard.spend("videos")
+        return [self.items[i] for i in ids if i in self.items]
+
+    def comments(self, video_id, pages=2):
+        self.commented.append(video_id)
+        return super().comments(video_id, pages=pages)
+
+
+def test_targets_include_shorts_and_long(conn):
+    yt = MixedYT(conn, 15, 15)
+    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    assert {f"s{i}" for i in range(15)} | {f"l{i}" for i in range(15)} == set(yt.commented)
+
+
+def test_targets_top20_each_in_all(conn):
+    yt = MixedYT(conn, 25, 25)
+    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    shorts = {v for v in yt.commented if v.startswith("s")}
+    longs = {v for v in yt.commented if v.startswith("l")}
+    assert shorts == {f"s{i}" for i in range(5, 25)}  # top 20 by views
+    assert longs == {f"l{i}" for i in range(5, 25)}
+
+
+def test_run_logs_progress(conn, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="trend.collect"):
+        collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    for part in ("[1/7] 카테고리 1개", "[2/7] 검색 1/", "인기 목록", "[3/7] 영상 정보 청크 1/1",
+                 "저장 2개 (한국어·7일 이내)", "[4/7] 채널 청크 1/1", "[5/7] 상세 분석 대상 2개",
+                 "[6/7] 상세 분석 1/2", "v1", "자막 성공 2/2", "[7/7] 키워드 저장",
+                 "사용량: units=", "/3000, 검색=", "/80"):
+        assert part in text, part
+
+
+def test_main_logs_to_file_and_console(tmp_path, monkeypatch, capsys):
+    import logging
+
+    monkeypatch.chdir(tmp_path)
+    _flush_logs()
+    monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+    monkeypatch.setenv("TREND_DB", str(tmp_path / "t.db"))
+    monkeypatch.setattr(collect, "run", lambda *a, **k: logging.getLogger(
+        "trend.collect").info("hello-progress") or {})
+    collect.main()
+    _flush_logs()
+    assert "hello-progress" in (tmp_path / "data" / "collect.log").read_text(encoding="utf-8")
+    assert "hello-progress" in capsys.readouterr().out
+
+
+def test_per_category_top10_each_even_outside_overall_top20(conn):
+    class TwoCatYT(MixedYT):
+        def __init__(self, conn):
+            super().__init__(conn, 0, 0)
+            for cat, base, n_s, n_l in (("A", 200000, 25, 25), ("B", 100000, 15, 15)):
+                for kind, n, dur in (("s", n_s, "PT2M"), ("l", n_l, "PT10M")):
+                    for i in range(n):
+                        it = _item(f"{cat}{kind}{i}", f"여행 영상 {cat}{kind}{i}", 1, "ko",
+                                   views=str(base + i * 1000))
+                        it["snippet"]["categoryId"] = cat
+                        it["contentDetails"]["duration"] = dur
+                        self.items[f"{cat}{kind}{i}"] = it
+
+        def categories(self):
+            self.guard.spend("videoCategories")
+            return [("A", "가"), ("B", "나")]
+
+    yt = TwoCatYT(conn)
+    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    b = {v for v in yt.commented if v.startswith("B")}
+    assert b == {f"B{k}{i}" for k in "sl" for i in range(5, 15)}

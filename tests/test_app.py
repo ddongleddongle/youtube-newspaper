@@ -14,11 +14,11 @@ def _iso(hours_ago):
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _add(conn, vid, cat, title, hook, detailed=True):
+def _add(conn, vid, cat, title, hook, detailed=True, duration=600):
     db.upsert_video(conn, {
         "video_id": vid, "channel_id": "ch" + cat, "title": title, "description": "",
         "tags_json": "[]", "category_id": cat, "published_at": _iso(48),
-        "duration_sec": 600, "audio_lang": "ko", "thumbnail_url": "http://x/t.jpg"})
+        "duration_sec": duration, "audio_lang": "ko", "thumbnail_url": "http://x/t.jpg"})
     db.upsert_stats(conn, vid, "2026-12-10", 500000, 5000, 3000)
     if detailed:
         db.save_detail(conn, vid, "2026-12-10", [["짜장", 3]],
@@ -55,7 +55,7 @@ def test_app_tabs_and_cards(monkeypatch, tmp_path):
     _populate(str(tmp_path / "t.db"))
     at = _run(monkeypatch, tmp_path / "t.db")
     assert not at.exception
-    assert len(at.tabs) == 3
+    assert {"전체", "음악", "게임"} <= {t.label for t in at.tabs}
     text = " ".join(m.value for m in at.markdown)
     assert "짜장 vs 짬뽕 평생 하나" in text
     assert "https://youtu.be/v1" in text
@@ -125,4 +125,63 @@ def test_app_missing_category_labelled_etc(monkeypatch, tmp_path):
     _snap_conn(path, "2026-11-01", 20, cat=None)
     at = _run(monkeypatch, path)
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["전체", "기타"]
+    assert [t.label for t in at.tabs if t.label not in ("롱폼", "쇼츠")] == ["전체", "기타"]
+
+
+def _titles(tab):
+    return " ".join(m.value for m in tab.markdown)
+
+
+def _sub(top, label):
+    return next(t for t in top.tabs if t.label == label)
+
+
+def test_app_shorts_long_subtabs(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    db.upsert_category(conn, "10", "음악")
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    _add(conn, "vlong", "10", "긴영상제목", "훅", duration=600)
+    _add(conn, "vshort", "10", "짧은영상제목", "훅", duration=150)
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert not at.exception
+    cat = next(t for t in at.tabs if t.label == "음악")
+    assert [t.label for t in cat.tabs] == ["롱폼", "쇼츠"]
+    long_t, short_t = _titles(_sub(cat, "롱폼")), _titles(_sub(cat, "쇼츠"))
+    assert "긴영상제목" in long_t and "짧은영상제목" not in long_t
+    assert "짧은영상제목" in short_t and "긴영상제목" not in short_t
+    assert not [s for s in at.selectbox if s.label == "쇼츠"]
+
+
+def test_app_empty_subtab_caption(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    db.upsert_category(conn, "10", "음악")
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    _add(conn, "vlong", "10", "긴영상제목", "훅", duration=600)
+    conn.close()
+    at = _run(monkeypatch, path)
+    cat = next(t for t in at.tabs if t.label == "음악")
+    assert any("해당 영상 없음" in c.value for c in _sub(cat, "쇼츠").caption)
+
+
+def test_app_limits_20_all_50_category(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    db.upsert_category(conn, "10", "음악")
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    for i in range(60):
+        _add(conn, f"v{i}", "10", f"롱영상{i:02d}번", None, detailed=False)
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert not at.exception
+
+    def cards(top):
+        return _titles(_sub(top, "롱폼")).count("https://youtu.be/")
+
+    top_all = next(t for t in at.tabs if t.label == "전체")
+    cat = next(t for t in at.tabs if t.label == "음악")
+    assert cards(top_all) == 20 and cards(cat) == 50
+    assert any("TOP20" in h.value for h in _sub(top_all, "롱폼").subheader)
+    assert any("교보재 50개" in h.value for h in _sub(cat, "롱폼").subheader)

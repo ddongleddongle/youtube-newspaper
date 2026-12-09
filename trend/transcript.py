@@ -1,3 +1,6 @@
+import logging
+
+log = logging.getLogger("trend.transcript")
 TIMEOUT = 20
 
 
@@ -23,6 +26,7 @@ def hook_text(video_id, seconds=30, fetch=None):
     try:
         snippets = (fetch or _default_fetch)(video_id)
         text = " ".join(s.text for s in snippets if s.start < seconds).strip()
-    except Exception:
+    except Exception as e:
+        log.warning("자막 실패 %s: %s: %s", video_id, type(e).__name__, str(e)[:200])
         return None
     return text or None
