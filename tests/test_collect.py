@@ -292,3 +292,74 @@ def test_per_category_top10_each_even_outside_overall_top20(conn):
     collect.run(conn, yt, now=NOW, fetch_hook=None)
     b = {v for v in yt.commented if v.startswith("B")}
     assert b == {f"B{k}{i}" for k in "sl" for i in range(5, 15)}
+
+
+def _hook_run(conn, yt, hook, sleeps):
+    return collect.run(conn, yt, now=NOW, fetch_hook=hook, sleep=sleeps.append)
+
+
+def test_hooks_limited_to_40_overall_candidates(conn):
+    yt = MixedYT(conn, 25, 25)
+    calls, sleeps = [], []
+    _hook_run(conn, yt, lambda v: calls.append(v) or "훅", sleeps)
+    overall = {f"s{i}" for i in range(5, 25)} | {f"l{i}" for i in range(5, 25)}
+    assert len(calls) == 40 and set(calls) == overall
+
+
+def test_hooks_only_for_overall_group_not_category_extras(conn):
+    class TwoCatYT(MixedYT):
+        def __init__(self, conn):
+            super().__init__(conn, 25, 25)
+            for i in range(15):
+                it = _item(f"B{i}", f"여행 영상 B{i}", 1, "ko", views="1000")
+                it["snippet"]["categoryId"] = "B"
+                self.items[f"B{i}"] = it
+
+        def categories(self):
+            self.guard.spend("videoCategories")
+            return [("22", "인물"), ("B", "나")]
+
+    calls = []
+    _hook_run(conn, TwoCatYT(conn), lambda v: calls.append(v) or "훅", [])
+    assert calls and not any(v.startswith("B") for v in calls)
+
+
+def test_sleep_between_transcript_requests(conn):
+    calls, sleeps = [], []
+    _hook_run(conn, MixedYT(conn, 25, 25), lambda v: calls.append(v) or "훅", sleeps)
+    assert sleeps == [2.0] * (len(calls) - 1)
+
+
+def test_block_stops_transcripts_but_not_details(conn):
+    from trend.transcript import TranscriptBlocked
+
+    calls = []
+
+    def hook(v):
+        calls.append(v)
+        if len(calls) == 3:
+            raise TranscriptBlocked()
+        return "훅"
+
+    yt = MixedYT(conn, 15, 15)
+    result = _hook_run(conn, yt, hook, [])
+    assert len(calls) == 3
+    assert _count(conn, "details") == 30 and len(yt.commented) == 30
+    assert result["stopped_by_quota"] is False
+
+
+def test_unattempted_video_keeps_stored_hook(conn):
+    yt = MixedYT(conn, 15, 15)
+    collect.run(conn, yt, now=NOW, fetch_hook=lambda v: "저장된훅", sleep=lambda s: None)
+    collect.run(conn, MixedYT(conn, 15, 15), now=NOW, fetch_hook=None, sleep=lambda s: None)
+    rows = conn.execute("SELECT hook_text FROM details").fetchall()
+    assert len(rows) == 30 and all(r["hook_text"] == "저장된훅" for r in rows)
+    # blocked mid-run: later targets keep stored hook too
+    from trend.transcript import TranscriptBlocked
+
+    def hook(v):
+        raise TranscriptBlocked()
+
+    collect.run(conn, MixedYT(conn, 15, 15), now=NOW, fetch_hook=hook, sleep=lambda s: None)
+    rows = conn.execute("SELECT hook_text FROM details").fetchall()
+    assert all(r["hook_text"] == "저장된훅" for r in rows)

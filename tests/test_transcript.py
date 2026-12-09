@@ -59,3 +59,33 @@ def test_hook_failure_is_logged(caplog):
         assert transcript.hook_text("abc123", fetch=boom) is None
     assert any("ValueError" in r.getMessage() and "abc123" in r.getMessage()
                and r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_ip_block_raises_transcript_blocked(caplog):
+    import logging
+
+    import pytest
+
+    class IpBlocked(Exception):
+        pass
+
+    def boom(vid):
+        raise IpBlocked("blocked")
+
+    with caplog.at_level(logging.WARNING, logger="trend.transcript"):
+        with pytest.raises(transcript.TranscriptBlocked):
+            transcript.hook_text("abc123", fetch=boom)
+    assert any("자막 차단 감지 abc123: IpBlocked" in r.getMessage() for r in caplog.records)
+
+
+def test_request_blocked_raises_transcript_blocked():
+    import pytest
+
+    class RequestBlocked(Exception):
+        pass
+
+    def boom(vid):
+        raise RequestBlocked("blocked")
+
+    with pytest.raises(transcript.TranscriptBlocked):
+        transcript.hook_text("vid", fetch=boom)
