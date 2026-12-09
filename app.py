@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import streamlit as st
@@ -77,9 +77,8 @@ def main():
         st.caption(f"마지막 수집: {snap}")
 
     rows = db.snapshot_rows(conn, snap)
-    # rank as of the end of the snapshot day, so the view doesn't drift with the clock
-    now = datetime.strptime(snap, "%Y-%m-%d").replace(
-        tzinfo=ZoneInfo("Asia/Seoul")) + timedelta(days=1)
+    # rank as of the snapshot start (collection runs ~00:00 KST), so the view doesn't drift
+    now = datetime.strptime(snap, "%Y-%m-%d").replace(tzinfo=ZoneInfo("Asia/Seoul"))
     cats = {}
     for r in rows:
         if r["category_id"]:

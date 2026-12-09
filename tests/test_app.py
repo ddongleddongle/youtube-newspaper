@@ -86,10 +86,9 @@ def test_app_none_metrics_and_thumbnail(monkeypatch, tmp_path):
     assert "구독자 비공개 영상" in " ".join(m.value for m in at.markdown)
 
 
-def _snap_conn(path, snap, hours_before_end, cat="10", cat_title="음악"):
-    snap_end = datetime.fromisoformat(snap).replace(
-        tzinfo=ZoneInfo("Asia/Seoul")) + timedelta(days=1)
-    pub = (snap_end - timedelta(hours=hours_before_end)).astimezone(timezone.utc)
+def _snap_conn(path, snap, hours_before_start, cat="10", cat_title="음악"):
+    snap_start = datetime.fromisoformat(snap).replace(tzinfo=ZoneInfo("Asia/Seoul"))
+    pub = (snap_start - timedelta(hours=hours_before_start)).astimezone(timezone.utc)
     conn = db.connect(path)
     if cat:
         db.upsert_category(conn, cat, cat_title)
@@ -103,14 +102,22 @@ def _snap_conn(path, snap, hours_before_end, cat="10", cat_title="음악"):
     conn.close()
 
 
-def test_app_ranks_relative_to_snapshot_end(monkeypatch, tmp_path):
+def _shown(monkeypatch, tmp_path, hours, days_label):
     path = str(tmp_path / "t.db")
-    _snap_conn(path, "2026-11-01", 20)
+    _snap_conn(path, "2026-11-01", hours)
     at = _run(monkeypatch, path)
-    at.selectbox(key="days_all").select("1일 이내")
+    at.selectbox(key="days_all").select(days_label)
     at.run()
     assert not at.exception
-    assert "스냅샷 영상" in " ".join(m.value for m in at.markdown)
+    return "스냅샷 영상" in " ".join(m.value for m in at.markdown)
+
+
+def test_app_ranks_at_snapshot_start_1day(monkeypatch, tmp_path):
+    assert _shown(monkeypatch, tmp_path, 3, "1일 이내")
+
+
+def test_app_ranks_at_snapshot_start_7days(monkeypatch, tmp_path):
+    assert _shown(monkeypatch, tmp_path, 6.9 * 24, "7일 이내")
 
 
 def test_app_missing_category_labelled_etc(monkeypatch, tmp_path):
