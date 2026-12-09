@@ -82,6 +82,7 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
             tokens[(after, before)] = token
     for (after, before), token in tokens.items():
         if token and guard.remaining_searches() > 0:
+            log.info("[2/7] 검색 (다음 페이지)")
             ids, _ = attempt(yt.search_ids, None, after, before, page_token=token,
                              default=([], None))
             candidates += ids
@@ -144,7 +145,9 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
         comments[vid] = comments[vid] or []
         hooks[vid] = fetch_hook(vid) if fetch_hook else None
 
-    log.info("[6/7] 자막 성공 %d/%d", sum(1 for h in hooks.values() if h), len(targets))
+    log.info("[6/7] 자막 성공 %d/%d", sum(1 for h in hooks.values() if h), len(hooks))
+    if len(targets) > len(hooks):
+        log.info("[6/7] 자막 시도 안 함(건너뜀) %d개", len(targets) - len(hooks))
 
     # 7. analyze + save details
     keywords = {}
@@ -158,8 +161,8 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
             [f"{r['title']} {tags} {r['description']}"] + texts)
         count, examples = analyze.divided_comments(texts)
         published = datetime.fromisoformat(r["published_at"].replace("Z", "+00:00"))
-        top = sorted(comments[vid], key=lambda c: c["likes"], reverse=True)[:10]
-        db.save_detail(conn, vid, snap_date, keywords[vid], top,
+        top_comments = sorted(comments[vid], key=lambda c: c["likes"], reverse=True)[:10]
+        db.save_detail(conn, vid, snap_date, keywords[vid], top_comments,
                        {"count": count, "examples": examples}, hooks[vid],
                        analyze.features(r["title"], r["duration_sec"], published,
                                         r["category_title"]))

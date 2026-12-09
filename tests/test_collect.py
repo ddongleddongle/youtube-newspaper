@@ -269,3 +269,26 @@ def test_main_logs_to_file_and_console(tmp_path, monkeypatch, capsys):
     _flush_logs()
     assert "hello-progress" in (tmp_path / "data" / "collect.log").read_text(encoding="utf-8")
     assert "hello-progress" in capsys.readouterr().out
+
+
+def test_per_category_top10_each_even_outside_overall_top20(conn):
+    class TwoCatYT(MixedYT):
+        def __init__(self, conn):
+            super().__init__(conn, 0, 0)
+            for cat, base, n_s, n_l in (("A", 200000, 25, 25), ("B", 100000, 15, 15)):
+                for kind, n, dur in (("s", n_s, "PT2M"), ("l", n_l, "PT10M")):
+                    for i in range(n):
+                        it = _item(f"{cat}{kind}{i}", f"여행 영상 {cat}{kind}{i}", 1, "ko",
+                                   views=str(base + i * 1000))
+                        it["snippet"]["categoryId"] = cat
+                        it["contentDetails"]["duration"] = dur
+                        self.items[f"{cat}{kind}{i}"] = it
+
+        def categories(self):
+            self.guard.spend("videoCategories")
+            return [("A", "가"), ("B", "나")]
+
+    yt = TwoCatYT(conn)
+    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    b = {v for v in yt.commented if v.startswith("B")}
+    assert b == {f"B{k}{i}" for k in "sl" for i in range(5, 15)}
