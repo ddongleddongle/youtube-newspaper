@@ -4,6 +4,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import requests
+
 from trend import analyze, db
 from trend.quota import QuotaExceeded, QuotaGuard
 from trend.transcript import hook_text
@@ -58,7 +60,7 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
             return fn(*args, **kwargs)
         except QuotaExceeded:
             stopped = True
-        except YouTubeError as e:
+        except (YouTubeError, requests.RequestException) as e:
             log.warning("%s skipped: %s", getattr(fn, "__name__", fn), e)
         return default
 
@@ -156,15 +158,20 @@ def run(conn, yt, now=None, fetch_hook=hook_text):
 def main():
     from dotenv import load_dotenv
 
-    load_dotenv()
-    key = os.environ.get("YOUTUBE_API_KEY")
-    if not key:
-        raise SystemExit("YOUTUBE_API_KEY가 .env에 없습니다")
     os.makedirs("data", exist_ok=True)
     logging.basicConfig(filename="data/collect.log", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
-    conn = db.connect()
-    result = run(conn, YouTube(key, QuotaGuard(conn)))
+    load_dotenv()
+    key = os.environ.get("YOUTUBE_API_KEY")
+    if not key:
+        log.error("YOUTUBE_API_KEY가 .env에 없습니다")
+        raise SystemExit("YOUTUBE_API_KEY가 .env에 없습니다")
+    try:
+        conn = db.connect()
+        result = run(conn, YouTube(key, QuotaGuard(conn)))
+    except Exception:
+        log.exception("collect crashed")
+        raise
     log.info("collect done: %s", result)
 
 

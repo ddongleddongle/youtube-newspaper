@@ -55,4 +55,7 @@ PC가 완전히 꺼져 있으면 수집이 되지 않습니다. 절전 모드는
 - `search.list` 검색은 별도 계산으로 **하루 80회**까지만 호출합니다.
 - 같은 날 다시 실행하면 사용량이 합산됩니다.
 - 실제 사용량은 `data\collect.log`의 `units_used` 값에서 확인합니다.
+- 이 사이트 전용 Google Cloud 프로젝트/API 키를 따로 쓰세요. 같은 키를 쓰는 다른 앱의 호출은 코드의 한도 검사에 잡히지 않습니다.
+- `data\trend.db`를 지워서 사용량을 "초기화"하지 마세요. 그날의 사용 기록이 사라져 한도 검사가 무력해집니다.
+- 수집이 비정상 종료되면 `data\collect.log`(오류 기록)와 `data\collect_console.log`(콘솔 출력)를 확인합니다.
 - Google Cloud 콘솔의 할당량 페이지에서 검색 호출이 일반 한도를 같이 쓰는 것으로 보이면 `trend\quota.py`의 `SEARCH_UNITS_FROM_MAIN` 값을 `0`에서 `100`으로 바꿉니다.

@@ -1,7 +1,21 @@
+TIMEOUT = 20
+
+
+def _session():
+    import requests
+
+    class TimeoutSession(requests.Session):
+        def request(self, *args, **kwargs):
+            kwargs.setdefault("timeout", TIMEOUT)
+            return super().request(*args, **kwargs)
+
+    return TimeoutSession()
+
+
 def _default_fetch(video_id):
     from youtube_transcript_api import YouTubeTranscriptApi
 
-    return YouTubeTranscriptApi().fetch(video_id, languages=["ko"])
+    return YouTubeTranscriptApi(http_client=_session()).fetch(video_id, languages=["ko"])
 
 
 def hook_text(video_id, seconds=30, fetch=None):

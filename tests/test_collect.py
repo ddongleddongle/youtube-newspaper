@@ -146,3 +146,56 @@ def test_earlier_chunks_survive_quota_stop(conn):
     result = collect.run(conn, ManyYT(conn, unit_cap=4), now=NOW, fetch_hook=None)
     assert result["stopped_by_quota"] is True and result["stored"] == 100
     assert _count(conn, "videos") == 100
+
+
+def test_network_error_on_comments_does_not_abort(conn):
+    import requests
+
+    class FlakyYT(FakeYT):
+        def comments(self, video_id, pages=2):
+            if video_id == "v1":
+                raise requests.ConnectionError("down")
+            return super().comments(video_id, pages=pages)
+
+    collect.run(conn, FlakyYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    saved = {r["video_id"] for r in conn.execute("SELECT video_id FROM details")}
+    assert "v2" in saved
+    assert _count(conn, "daily_keywords") > 0
+
+
+def test_main_logs_crash_traceback(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _flush_logs()  # basicConfig is a no-op when pytest's handlers are on the root logger
+    monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+    monkeypatch.setenv("TREND_DB", str(tmp_path / "t.db"))
+
+    def boom(*a, **k):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(collect, "run", boom)
+    with pytest.raises(RuntimeError):
+        collect.main()
+    _flush_logs()
+    text = (tmp_path / "data" / "collect.log").read_text(encoding="utf-8")
+    assert "Traceback" in text and "kaboom" in text
+
+
+def test_main_logs_missing_key(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _flush_logs()
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
+    with pytest.raises(SystemExit):
+        collect.main()
+    _flush_logs()
+    text = (tmp_path / "data" / "collect.log").read_text(encoding="utf-8")
+    assert "YOUTUBE_API_KEY" in text
+
+
+def _flush_logs():
+    import logging
+
+    for h in logging.getLogger().handlers[:]:
+        h.flush()
+        logging.getLogger().removeHandler(h)
+        h.close()

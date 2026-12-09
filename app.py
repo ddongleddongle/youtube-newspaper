@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import streamlit as st
@@ -47,8 +47,8 @@ def detail(r):
     st.markdown("**훅(첫 30초)** " + (r["hook_text"] or "자막 없음"))
 
 
-def tab_body(conn, snap, rows, tab_id, category_id):
-    kws = db.daily_keywords(conn, snap, category_id or "all")
+def tab_body(conn, snap, rows, tab_id, category_id, now):
+    kws = db.daily_keywords(conn, snap, category_id or tab_id)
     if kws:
         st.markdown("**트렌드 키워드** " + " ".join(f"{w}({n})" for w, n in kws))
     c1, c2, c3, c4 = st.columns(4)
@@ -59,7 +59,7 @@ def tab_body(conn, snap, rows, tab_id, category_id):
                                key=f"subs_{tab_id}")
     top = analyze.rank(rows, sort=sort, max_age_days=UPLOAD_DAYS[days],
                        shorts=SHORTS[shorts], min_subs=min_subs,
-                       category_id=category_id)
+                       category_id=category_id, now=now)
     st.subheader("교보재 TOP10")
     for r in top:
         card(r)
@@ -77,13 +77,23 @@ def main():
         st.caption(f"마지막 수집: {snap}")
 
     rows = db.snapshot_rows(conn, snap)
+    # rank as of the end of the snapshot day, so the view doesn't drift with the clock
+    now = datetime.strptime(snap, "%Y-%m-%d").replace(
+        tzinfo=ZoneInfo("Asia/Seoul")) + timedelta(days=1)
     cats = {}
     for r in rows:
-        cats.setdefault(r["category_id"], r["category_title"] or r["category_id"])
+        if r["category_id"]:
+            cats.setdefault(r["category_id"], r["category_title"] or r["category_id"])
+    if any(not r["category_id"] for r in rows):
+        cats[""] = "기타"
     tabs = st.tabs(["전체", *cats.values()])
     for tab, (cid, _) in zip(tabs, [(None, None), *cats.items()]):
         with tab:
-            tab_body(conn, snap, rows, cid or "all", cid)
+            if cid == "":  # uncategorized rows: no trend keywords stored for them
+                tab_body(conn, snap, [r for r in rows if not r["category_id"]],
+                         "etc", None, now)
+            else:
+                tab_body(conn, snap, rows, cid or "all", cid, now)
 
 
 main()
