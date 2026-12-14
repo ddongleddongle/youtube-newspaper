@@ -6,7 +6,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(
   video_id TEXT PRIMARY KEY, channel_id TEXT, title TEXT, description TEXT,
   tags_json TEXT, category_id TEXT, published_at TEXT, duration_sec INTEGER,
-  audio_lang TEXT, thumbnail_url TEXT);
+  audio_lang TEXT, thumbnail_url TEXT, was_live INTEGER);
 CREATE TABLE IF NOT EXISTS video_stats(
   video_id TEXT, snap_date TEXT, views INTEGER, likes INTEGER, comments INTEGER,
   PRIMARY KEY(video_id, snap_date));
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS quota_usage(
 
 _VIDEO_COLS = ["video_id", "channel_id", "title", "description", "tags_json",
                "category_id", "published_at", "duration_sec", "audio_lang",
-               "thumbnail_url"]
+               "thumbnail_url", "was_live"]
 
 
 def connect(path=None):
@@ -39,6 +39,9 @@ def connect(path=None):
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    if "was_live" not in [r["name"] for r in conn.execute("PRAGMA table_info(videos)")]:
+        conn.execute("ALTER TABLE videos ADD COLUMN was_live INTEGER")  # pre-existing DBs
+        conn.commit()
     return conn
 
 

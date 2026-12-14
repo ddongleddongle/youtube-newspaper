@@ -101,3 +101,30 @@ def test_snapshot_rows_topics_empty(conn):
 
 def _count_topics(conn):
     return conn.execute("SELECT COUNT(*) FROM video_topics").fetchone()[0]
+
+
+def test_was_live_roundtrip(conn):
+    db.upsert_video(conn, _video("v1", was_live=1))
+    db.upsert_video(conn, _video("v2"))
+    db.upsert_stats(conn, "v1", "2026-12-10", 1, 1, 1)
+    db.upsert_stats(conn, "v2", "2026-12-10", 1, 1, 1)
+    got = {r["video_id"]: r["was_live"] for r in db.snapshot_rows(conn, "2026-12-10")}
+    assert got == {"v1": 1, "v2": None}
+
+
+def test_connect_migrates_old_videos_table(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE videos(video_id TEXT PRIMARY KEY, channel_id TEXT, title TEXT, "
+                "description TEXT, tags_json TEXT, category_id TEXT, published_at TEXT, "
+                "duration_sec INTEGER, audio_lang TEXT, thumbnail_url TEXT)")
+    old.execute("INSERT INTO videos(video_id, title) VALUES('x', 't')")
+    old.commit()
+    old.close()
+    for _ in range(2):  # second connect must be a no-op
+        c = db.connect(path)
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(videos)")]
+        assert cols.count("was_live") == 1
+        assert c.execute("SELECT was_live FROM videos WHERE video_id='x'").fetchone()[0] is None
+        c.close()

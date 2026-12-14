@@ -60,7 +60,7 @@ def test_app_tabs_and_cards(monkeypatch, tmp_path):
     _populate(str(tmp_path / "t.db"))
     at = _run(monkeypatch, tmp_path / "t.db")
     assert not at.exception
-    assert {"전체", "음악", "게임"} <= {t.label for t in at.tabs}
+    assert at.radio(key="cat").options == ["전체", "음악", "게임"]
     text = " ".join(m.value for m in at.markdown)
     assert "짜장 vs 짬뽕 평생 하나" in text
     assert "https://youtu.be/v1" in text
@@ -84,8 +84,8 @@ def test_app_none_metrics_and_thumbnail(monkeypatch, tmp_path):
     conn.close()
     at = _run(monkeypatch, path)
     assert not at.exception
-    at.number_input(key="subs_all").set_value(0)
-    at.selectbox(key="sort_all").select("조회수")
+    at.number_input(key="subs").set_value(0)
+    at.selectbox(key="sort").select("조회수")
     at.run()
     assert not at.exception
     assert "구독자 비공개 영상" in " ".join(m.value for m in at.markdown)
@@ -111,7 +111,7 @@ def _shown(monkeypatch, tmp_path, hours, days_label):
     path = str(tmp_path / "t.db")
     _snap_conn(path, "2026-11-01", hours)
     at = _run(monkeypatch, path)
-    at.selectbox(key="days_all").select(days_label)
+    at.selectbox(key="days").select(days_label)
     at.run()
     assert not at.exception
     return "스냅샷 영상" in " ".join(m.value for m in at.markdown)
@@ -130,18 +130,20 @@ def test_app_missing_category_labelled_etc(monkeypatch, tmp_path):
     _snap_conn(path, "2026-11-01", 20, cat=None)
     at = _run(monkeypatch, path)
     assert not at.exception
-    assert [t.label for t in at.tabs if t.label not in ("롱폼", "쇼츠")] == ["전체", "기타"]
+    assert at.radio(key="cat").options == ["전체", "기타"]
 
 
-def _titles(tab):
-    return " ".join(m.value for m in tab.markdown)
+def _titles(at):
+    return " ".join(m.value for m in at.markdown)
 
 
-def _sub(top, label):
-    return next(t for t in top.tabs if t.label == label)
+def _pick(at, key, value):
+    at.radio(key=key).set_value(value)
+    at.run()
+    assert not at.exception
 
 
-def test_app_shorts_long_subtabs(monkeypatch, tmp_path):
+def test_app_shorts_long_radio(monkeypatch, tmp_path):
     path = str(tmp_path / "t.db")
     conn = db.connect(path)
     db.upsert_category(conn, "10", "음악")
@@ -151,15 +153,15 @@ def test_app_shorts_long_subtabs(monkeypatch, tmp_path):
     conn.close()
     at = _run(monkeypatch, path)
     assert not at.exception
-    cat = next(t for t in at.tabs if t.label == "음악")
-    assert [t.label for t in cat.tabs] == ["롱폼", "쇼츠"]
-    long_t, short_t = _titles(_sub(cat, "롱폼")), _titles(_sub(cat, "쇼츠"))
-    assert "긴영상제목" in long_t and "짧은영상제목" not in long_t
-    assert "짧은영상제목" in short_t and "긴영상제목" not in short_t
-    assert not [s for s in at.selectbox if s.label == "쇼츠"]
+    assert at.radio(key="fmt").options == ["롱폼", "쇼츠"]
+    _pick(at, "cat", "음악")
+    assert "긴영상제목" in _titles(at) and "짧은영상제목" not in _titles(at)
+    _pick(at, "fmt", "쇼츠")
+    assert "짧은영상제목" in _titles(at) and "긴영상제목" not in _titles(at)
+    assert len(at.selectbox(key="sort").options) == 5  # one set of controls
 
 
-def test_app_empty_subtab_caption(monkeypatch, tmp_path):
+def test_app_empty_format_caption(monkeypatch, tmp_path):
     path = str(tmp_path / "t.db")
     conn = db.connect(path)
     db.upsert_category(conn, "10", "음악")
@@ -167,8 +169,9 @@ def test_app_empty_subtab_caption(monkeypatch, tmp_path):
     _add(conn, "vlong", "10", "긴영상제목", "훅", duration=600)
     conn.close()
     at = _run(monkeypatch, path)
-    cat = next(t for t in at.tabs if t.label == "음악")
-    assert any("해당 영상 없음" in c.value for c in _sub(cat, "쇼츠").caption)
+    _pick(at, "cat", "음악")
+    _pick(at, "fmt", "쇼츠")
+    assert any("해당 영상 없음" in c.value for c in at.caption)
 
 
 def test_app_limits_20_all_50_category(monkeypatch, tmp_path):
@@ -181,15 +184,70 @@ def test_app_limits_20_all_50_category(monkeypatch, tmp_path):
     conn.close()
     at = _run(monkeypatch, path)
     assert not at.exception
+    assert _titles(at).count("https://youtu.be/") == 20
+    assert any("TOP20" in h.value for h in at.subheader)
+    _pick(at, "cat", "음악")
+    assert _titles(at).count("https://youtu.be/") == 50
+    assert any("교보재 50개" in h.value for h in at.subheader)
 
-    def cards(top):
-        return _titles(_sub(top, "롱폼")).count("https://youtu.be/")
 
-    top_all = next(t for t in at.tabs if t.label == "전체")
-    cat = next(t for t in at.tabs if t.label == "음악")
-    assert cards(top_all) == 20 and cards(cat) == 50
-    assert any("TOP20" in h.value for h in _sub(top_all, "롱폼").subheader)
-    assert any("교보재 50개" in h.value for h in _sub(cat, "롱폼").subheader)
+def test_app_renders_only_selected_category(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    for cat, title in (("10", "음악"), ("20", "게임"), ("30", "뉴스")):
+        db.upsert_category(conn, cat, title)
+        db.upsert_channel(conn, "ch" + cat, "채널" + cat, 20000)
+        for i in range(30):
+            _add(conn, f"{cat}v{i}", cat, f"{title}영상{i:02d}번", None, detailed=False)
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert _titles(at).count("youtu.be") <= 50
+    _pick(at, "cat", "게임")
+    text = _titles(at)
+    assert text.count("youtu.be") == 30
+    assert "게임영상" in text and "음악영상" not in text and "뉴스영상" not in text
+
+
+def test_app_sort_reorders(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    # a: older (low daily ratio) but most viewed; b: newer, fewer views
+    _add(conn, "va", "10", "많이본영상", "훅")
+    _add(conn, "vb", "10", "새영상", "훅")
+    for vid, pub in (("va", "2026-12-06T00:00:00Z"), ("vb", "2026-12-09T12:00:00Z")):
+        conn.execute("UPDATE videos SET published_at=? WHERE video_id=?", (pub, vid))
+    conn.execute("UPDATE video_stats SET views=900000 WHERE video_id='va'")
+    conn.execute("UPDATE video_stats SET views=300000 WHERE video_id='vb'")
+    conn.commit()
+    conn.close()
+    at = _run(monkeypatch, path)
+
+    def first():
+        return next(m.value for m in at.markdown if "youtu.be" in m.value)
+
+    assert "새영상" in first()  # 하루평균배수: newer video wins
+    at.selectbox(key="sort").select("조회수")
+    at.run()
+    assert not at.exception
+    assert "많이본영상" in first()
+
+
+def test_app_nolive_checkbox(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    db.upsert_channel(conn, "ch10", "채널10", 20000)
+    _add(conn, "vlive", "10", "라이브다시보기", "훅")
+    _add(conn, "vvod", "10", "일반영상", "훅")
+    conn.execute("UPDATE videos SET was_live=1 WHERE video_id='vlive'")
+    conn.commit()
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert at.checkbox(key="nolive").value is True
+    assert "라이브다시보기" not in _titles(at) and "일반영상" in _titles(at)
+    at.checkbox(key="nolive").uncheck()
+    at.run()
+    assert "라이브다시보기" in _titles(at) and "일반영상" in _titles(at)
 
 
 def _topic_conn(path):
@@ -208,12 +266,11 @@ def test_app_topic_tab(monkeypatch, tmp_path):
     _topic_conn(path)
     at = _run(monkeypatch, path)
     assert not at.exception
-    labels = [t.label for t in at.tabs if t.label not in ("롱폼", "쇼츠")]
-    assert labels == ["전체", "음악", "#밸런스게임"]
-    topic = next(t for t in at.tabs if t.label == "#밸런스게임")
-    text = _titles(_sub(topic, "롱폼"))
+    assert at.radio(key="cat").options == ["전체", "음악", "#밸런스게임"]
+    _pick(at, "cat", "#밸런스게임")
+    text = _titles(at)
     assert "밸런스 영상" in text and "다른 영상" not in text
-    assert "선택" in _titles(topic)  # keyword line from "topic:밸런스게임"
+    assert "선택" in text  # keyword line from "topic:밸런스게임"
 
 
 def test_app_topic_tabs_follow_file_order(monkeypatch, tmp_path):
@@ -226,7 +283,7 @@ def test_app_topic_tabs_follow_file_order(monkeypatch, tmp_path):
     conn.close()
     at = _run(monkeypatch, path)
     assert not at.exception
-    labels = [t.label for t in at.tabs if t.label.startswith("#")]
+    labels = [o for o in at.radio(key="cat").options if o.startswith("#")]
     assert labels == ["#브이로그", "#먹방·맛집"]
 
 
@@ -268,3 +325,17 @@ def test_describe_features_short_and_live_and_plain():
     assert app.describe_features({**base, "category": None}, row)[2] == "카테고리: 기타"
     live = app.describe_features({**base, "duration_sec": 0, "upload_hour_kst": 12}, row)
     assert live[0] == "형식: 라이브/프리미어" and live[1] == "업로드: 오후 12시"
+
+
+def test_app_unknown_category_merged_into_etc(monkeypatch, tmp_path):
+    path = str(tmp_path / "t.db")
+    conn = db.connect(path)
+    db.upsert_channel(conn, "ch29", "채널", 20000)
+    db.upsert_channel(conn, "ch30", "채널", 20000)
+    _add(conn, "a", "29", "미등록카테고리A", None, detailed=False)
+    _add(conn, "b", "30", "미등록카테고리B", None, detailed=False)
+    conn.close()
+    at = _run(monkeypatch, path)
+    assert at.radio(key="cat").options == ["전체", "기타"]
+    _pick(at, "cat", "기타")
+    assert "미등록카테고리A" in _titles(at) and "미등록카테고리B" in _titles(at)

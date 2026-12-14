@@ -46,7 +46,7 @@ def test_videos_batches_50(tmp_path):
     assert len(s.calls) == 3
     assert guard.units_used() == 3
     assert out == [{"id": "x"}] * 3
-    assert s.calls[0][1]["part"] == "snippet,statistics,contentDetails"
+    assert s.calls[0][1]["part"] == "snippet,statistics,contentDetails,liveStreamingDetails"
     assert s.calls[0][2] == 20
 
 

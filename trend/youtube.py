@@ -71,7 +71,7 @@ class YouTube:
         out = []
         for chunk in _chunks(ids):
             data = self._get("videos", "videos", {
-                "part": "snippet,statistics,contentDetails", "id": ",".join(chunk),
+                "part": "snippet,statistics,contentDetails,liveStreamingDetails", "id": ",".join(chunk),
                 "maxResults": 50})
             out += data.get("items", [])
         return out

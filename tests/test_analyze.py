@@ -85,3 +85,11 @@ def test_rank_topic_filter_ignores_category():
     out = analyze.rank([a, b, c], topic="밸런스게임", category_id="10", now=NOW)
     assert {r["video_id"] for r in out} == {"a", "b"}
     assert [r["video_id"] for r in analyze.rank([a, b, c], topic="토론", now=NOW)] == ["b"]
+
+
+def test_rank_exclude_live():
+    rows = [{**_row("live", 1000, 48), "was_live": 1}, {**_row("vod", 1000, 48), "was_live": 0},
+            {**_row("old", 1000, 48), "was_live": None}]
+    ids = lambda **kw: {r["video_id"] for r in analyze.rank(rows, now=NOW, **kw)}
+    assert ids() == {"live", "vod", "old"}
+    assert ids(exclude_live=True) == {"vod", "old"}
