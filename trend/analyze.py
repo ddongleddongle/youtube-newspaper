@@ -78,7 +78,8 @@ def features(title, duration_sec, published_at, category_title):
 
 
 def rank(rows, sort="하루평균배수", max_age_days=7, shorts="all", min_subs=1000,
-         min_views=10000, category_id=None, limit=10, now=None, topic=None):
+         min_views=10000, category_id=None, limit=10, now=None, topic=None,
+         exclude_live=False):
     now = now or datetime.now(timezone.utc)
     key = SORTS[sort]
     out = []
@@ -87,7 +88,8 @@ def rank(rows, sort="하루평균배수", max_age_days=7, shorts="all", min_subs
         m = metrics(r["views"], r["likes"], r["comments"], r["subscribers"],
                     published, now)
         is_short = r["duration_sec"] <= 180
-        if (m["age_days"] > max_age_days or r["views"] < min_views
+        if ((exclude_live and r.get("was_live"))
+                or m["age_days"] > max_age_days or r["views"] < min_views
                 or (r["subscribers"] or 0) < min_subs
                 or (shorts == "exclude" and is_short)
                 or (shorts == "only" and not is_short)

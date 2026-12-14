@@ -93,29 +93,29 @@ def detail(r):
     st.markdown("**훅(첫 30초)** " + (r["hook_text"] or "자막 없음"))
 
 
-def tab_body(conn, snap, rows, tab_id, category_id, now, topic=None):
-    kws = db.daily_keywords(conn, snap, "topic:" + topic if topic else category_id or tab_id)
+def show_list(conn, snap, rows, now, kw_key, topic=None):
+    """Controls + keyword chips + the list for the one selected category x format."""
+    kws = db.daily_keywords(conn, snap, kw_key)
     if kws:
         st.markdown("**트렌드 키워드**")
         st.markdown(chips(kws), unsafe_allow_html=True)
-    c1, c2, c3 = st.columns(3)
-    sort = c1.selectbox("정렬", list(analyze.SORTS), key=f"sort_{tab_id}")
-    days = c2.selectbox("업로드", list(UPLOAD_DAYS), index=2, key=f"days_{tab_id}")
-    min_subs = c3.number_input("최소 구독자", min_value=0, value=1000, step=1000,
-                               key=f"subs_{tab_id}")
-    overall = tab_id == "all"
-    limit = 20 if overall else 50
-    for sub, shorts in zip(st.tabs(["롱폼", "쇼츠"]), ("exclude", "only")):
-        with sub:
-            top = analyze.rank(rows, sort=sort, max_age_days=UPLOAD_DAYS[days],
-                               shorts=shorts, min_subs=min_subs,
-                               category_id=category_id, topic=topic, limit=limit, now=now)
-            if not top:
-                st.caption("해당 영상 없음")
-                continue
-            st.subheader("TOP20" if overall else f"교보재 {len(top)}개")
-            for r in top:
-                card(r)
+    c1, c2, c3, c4 = st.columns(4)
+    sort = c1.selectbox("정렬", list(analyze.SORTS), key="sort")
+    days = c2.selectbox("업로드", list(UPLOAD_DAYS), index=2, key="days")
+    min_subs = c3.number_input("최소 구독자", min_value=0, value=1000, step=1000, key="subs")
+    nolive = c4.checkbox("라이브 제외", value=True, key="nolive")
+    fmt = st.radio("형식", ["롱폼", "쇼츠"], horizontal=True, key="fmt")
+    overall = kw_key == "all"
+    top = analyze.rank(rows, sort=sort, max_age_days=UPLOAD_DAYS[days],
+                       shorts="exclude" if fmt == "롱폼" else "only", min_subs=min_subs,
+                       topic=topic, limit=20 if overall else 50, now=now,
+                       exclude_live=nolive)
+    if not top:
+        st.caption("해당 영상 없음")
+        return
+    st.subheader("TOP20" if overall else f"교보재 {len(top)}개")
+    for r in top:
+        card(r)
 
 
 def main():
@@ -132,30 +132,26 @@ def main():
     rows = db.snapshot_rows(conn, snap)
     # rank as of the snapshot start (collection runs ~00:00 KST), so the view doesn't drift
     now = datetime.strptime(snap, "%Y-%m-%d").replace(tzinfo=ZoneInfo("Asia/Seoul"))
-    cats = {}
+    cats = {}  # label -> category ids; unknown/missing categories merge into "기타"
     for r in rows:
-        if r["category_id"]:
-            cats.setdefault(r["category_id"], r["category_title"] or r["category_id"])
-    if any(not r["category_id"] for r in rows):
-        cats[""] = "기타"
+        ids = cats.setdefault(r["category_title"] or "기타", [])
+        if r["category_id"] and r["category_id"] not in ids:
+            ids.append(r["category_id"])
     present = {t for r in rows for t in r["topics"]}
     file_order = [n for n, _ in load_topics(str(Path(__file__).parent / "topics.txt"))]
     topic_names = [n for n in file_order if n in present]
     topic_names += sorted(present - set(topic_names))  # dropped from the file but stored
-    tabs = st.tabs(["전체", *cats.values(), *[f"#{t}" for t in topic_names]])
-    entries = [("cat", None), *[("cat", c) for c in cats],
-               *[("topic", t) for t in topic_names]]
-    for tab, (kind, cid) in zip(tabs, entries):
-        with tab:
-            if kind == "topic":
-                tab_body(conn, snap, rows, f"topic_{topic_names.index(cid)}", None, now,
-                         topic=cid)
-                continue
-            if cid == "":  # uncategorized rows: no trend keywords stored for them
-                tab_body(conn, snap, [r for r in rows if not r["category_id"]],
-                         "etc", None, now)
-            else:
-                tab_body(conn, snap, rows, cid or "all", cid, now)
+    topic_labels = {f"#{t}": t for t in topic_names}
+    choice = st.radio("카테고리", ["전체", *cats, *topic_labels], horizontal=True, key="cat")
+    if choice == "전체":
+        show_list(conn, snap, rows, now, "all")
+    elif choice in topic_labels:
+        name = topic_labels[choice]
+        show_list(conn, snap, rows, now, "topic:" + name, topic=name)
+    else:
+        picked = [r for r in rows if (r["category_title"] or "기타") == choice]
+        # "기타" has no stored keywords unless it is one unmapped category id
+        show_list(conn, snap, picked, now, cats[choice][0] if cats[choice] else "")
 
 
 if __name__ == "__main__":  # Streamlit runs the script as __main__

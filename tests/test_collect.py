@@ -430,3 +430,25 @@ def test_unattempted_video_keeps_stored_hook(conn):
     collect.run(conn, MixedYT(conn, 15, 15), now=NOW, fetch_hook=hook, sleep=lambda s: None)
     rows = conn.execute("SELECT hook_text FROM details").fetchall()
     assert all(r["hook_text"] == "저장된훅" for r in rows)
+
+
+def test_video_dict_was_live_signals():
+    plain = _item("p", "여행 영상", 1, "ko")
+    assert collect._video_dict(plain)["was_live"] == 0
+    replay = _item("r", "여행 다시보기", 1, "ko")
+    replay["liveStreamingDetails"] = {"actualStartTime": "2026-12-09T00:00:00Z"}
+    assert collect._video_dict(replay)["was_live"] == 1
+    for state in ("live", "upcoming"):
+        it = _item("u", "여행 생방송", 1, "ko")
+        it["snippet"]["liveBroadcastContent"] = state
+        assert collect._video_dict(it)["was_live"] == 1
+    none = _item("n", "여행 영상", 1, "ko")
+    none["snippet"]["liveBroadcastContent"] = "none"
+    assert collect._video_dict(none)["was_live"] == 0
+
+
+def test_targets_skip_live_video(conn):
+    yt = MixedYT(conn, 0, 5)
+    yt.items["l4"]["liveStreamingDetails"] = {}
+    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    assert set(yt.commented) == {f"l{i}" for i in range(4)}

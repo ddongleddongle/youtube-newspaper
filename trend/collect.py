@@ -48,7 +48,9 @@ def _video_dict(item):
             "tags_json": json.dumps(s.get("tags", []), ensure_ascii=False),
             "category_id": s.get("categoryId"), "published_at": _iso(published),
             "duration_sec": analyze.parse_duration(item["contentDetails"]["duration"]),
-            "audio_lang": s.get("defaultAudioLanguage"), "thumbnail_url": thumb}
+            "audio_lang": s.get("defaultAudioLanguage"), "thumbnail_url": thumb,
+            "was_live": int("liveStreamingDetails" in item
+                            or s.get("liveBroadcastContent") in ("live", "upcoming"))}
 
 
 def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None):
@@ -144,7 +146,7 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None)
     def top(limit, category_id=None, topic=None):
         return [r for shorts in ("exclude", "only") for r in analyze.rank(
             rows, shorts=shorts, category_id=category_id, topic=topic, limit=limit,
-            now=now)]
+            now=now, exclude_live=True)]
 
     groups = {"all": top(20)}
     for cid in {r["category_id"] for r in rows if r["category_id"]}:
