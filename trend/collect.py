@@ -2,7 +2,6 @@ import json
 import logging
 import os
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -11,13 +10,10 @@ import requests
 from trend import analyze, db
 from trend.quota import QuotaExceeded, QuotaGuard
 from trend.topics import load_topics
-from trend.transcript import TranscriptBlocked, hook_text
 from trend.youtube import YouTube, YouTubeError
 
 BANDS = [(0, 1), (1, 3), (3, 7)]  # days back from now: [now-hi, now-lo]
 _KST = ZoneInfo("Asia/Seoul")
-HOOK_LIMIT = 40  # transcripts per run: gentle on YouTube
-HOOK_DELAY_SEC = 2.0
 log = logging.getLogger("trend.collect")
 
 
@@ -53,7 +49,7 @@ def _video_dict(item):
                             or s.get("liveBroadcastContent") in ("live", "upcoming"))}
 
 
-def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None):
+def run(conn, yt, now=None, topics=None):
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     topic_queries = dict(topics or [])
     guard = yt.guard
@@ -76,7 +72,7 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None)
 
     # 1. categories
     categories = attempt(yt.categories, default=[])
-    log.info("[1/7] 카테고리 %d개", len(categories))
+    log.info("[1/6] 카테고리 %d개", len(categories))
     for cid, title in categories:
         db.upsert_category(conn, cid, title)
 
@@ -86,26 +82,26 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None)
                          topic_queries)
     for i, (kind, key, after, before) in enumerate(plan, 1):
         if kind == "topic":
-            log.info("[2/7] 검색 %d/%d (주제: %s)", i, len(plan), key)
+            log.info("[2/6] 검색 %d/%d (주제: %s)", i, len(plan), key)
             ids, token = attempt(yt.search_ids, None, after, before, q=topic_queries[key],
                                  default=([], None))
             for vid in ids:
                 topic_ids.setdefault(vid, set()).add(key)
         else:
-            log.info("[2/7] 검색 %d/%d", i, len(plan))
+            log.info("[2/6] 검색 %d/%d", i, len(plan))
             ids, token = attempt(yt.search_ids, key, after, before, default=([], None))
             if kind == "all":
                 tokens[(after, before)] = token
         candidates += ids
     for (after, before), token in tokens.items():
         if token and guard.remaining_searches() > 0:
-            log.info("[2/7] 검색 (다음 페이지)")
+            log.info("[2/6] 검색 (다음 페이지)")
             ids, _ = attempt(yt.search_ids, None, after, before, page_token=token,
                              default=([], None))
             candidates += ids
     popular = attempt(yt.most_popular_ids, default=[])
     candidates += popular
-    log.info("[2/7] 인기 목록 %d개", len(popular))
+    log.info("[2/6] 인기 목록 %d개", len(popular))
 
     # 3. videos -> korean, uploaded within 7 days
     week_ago = now - timedelta(days=7)
@@ -114,7 +110,7 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None)
     items = []
     id_chunks = _chunks(ids)
     for i, chunk in enumerate(id_chunks, 1):  # per chunk: a mid-way stop keeps paid chunks
-        log.info("[3/7] 영상 정보 청크 %d/%d", i, len(id_chunks))
+        log.info("[3/6] 영상 정보 청크 %d/%d", i, len(id_chunks))
         items += attempt(yt.videos, chunk, default=[])
     for item in items:
         v = _video_dict(item)
@@ -130,13 +126,13 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None)
             db.add_video_topic(conn, v["video_id"], topic, snap_date)
         stored.append(v)
 
-    log.info("[3/7] 저장 %d개 (한국어·7일 이내)", len(stored))
+    log.info("[3/6] 저장 %d개 (한국어·7일 이내)", len(stored))
 
     # 4. channels
     channel_ids = list(dict.fromkeys(v["channel_id"] for v in stored))
     ch_chunks = _chunks(channel_ids)
     for i, chunk in enumerate(ch_chunks, 1):
-        log.info("[4/7] 채널 청크 %d/%d", i, len(ch_chunks))
+        log.info("[4/6] 채널 청크 %d/%d", i, len(ch_chunks))
         for chid, ch in attempt(yt.channels, chunk, default={}).items():
             db.upsert_channel(conn, chid, ch["title"], ch["subscribers"])
 
@@ -154,46 +150,23 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None)
     for name in topic_queries:
         groups["topic:" + name] = top(10, topic=name)
     targets = {r["video_id"]: r for g in groups.values() for r in g}
-    log.info("[5/7] 상세 분석 대상 %d개", len(targets))
+    log.info("[5/6] 상세 분석 대상 %d개", len(targets))
 
-    # 6. comments + hook (halve comment depth if the budget is tight)
+    # 6. comments (halve comment depth if the budget is tight)
     pages = 1 if guard.remaining_units() < len(targets) * 2 else 2
-    comments, hooks = {}, {}
-    hook_ids = [r["video_id"] for r in groups["all"]][:HOOK_LIMIT] if fetch_hook else []
-    attempts = successes = skipped = 0
-    blocked = False
+    comments = {}
     for i, (vid, r) in enumerate(targets.items(), 1):
-        log.info("[6/7] 상세 분석 %d/%d %s", i, len(targets), vid)
+        log.info("[5/6] 상세 분석 %d/%d %s", i, len(targets), vid)
         comments[vid] = attempt(yt.comments, vid, pages=pages, default=None)
         if comments[vid] is None and r["keywords"] is not None:
-            continue  # fetch skipped/failed: keep the stored detail
-        comments[vid] = comments[vid] or []
-        hooks[vid] = r["hook_text"]  # keep the stored hook unless refetched below
-        if vid not in hook_ids:
-            continue
-        if blocked:
-            skipped += 1
-            continue
-        if attempts:
-            sleep(HOOK_DELAY_SEC)
-        attempts += 1
-        log.info("[6/7] 자막 %d/%d", attempts, len(hook_ids))
-        try:
-            hooks[vid] = fetch_hook(vid)
-        except TranscriptBlocked:
-            blocked = True
-            log.warning("자막 차단 — 오늘은 자막 수집 중단")
-            continue
-        successes += bool(hooks[vid])
-
-    log.info("[6/7] 자막 성공 %d/%d", successes, attempts)
-    if blocked:
-        log.info("[6/7] 자막 차단으로 %d개 건너뜀", skipped)
+            del comments[vid]  # fetch skipped/failed: keep the stored detail
+        else:
+            comments[vid] = comments[vid] or []
 
     # 7. analyze + save details
     keywords = {}
     for vid, r in targets.items():
-        if vid not in hooks:
+        if vid not in comments:
             keywords[vid] = r["keywords"]
             continue
         texts = [c["text"] for c in comments[vid]]
@@ -204,12 +177,12 @@ def run(conn, yt, now=None, fetch_hook=hook_text, sleep=time.sleep, topics=None)
         published = datetime.fromisoformat(r["published_at"].replace("Z", "+00:00"))
         top_comments = sorted(comments[vid], key=lambda c: c["likes"], reverse=True)[:10]
         db.save_detail(conn, vid, snap_date, keywords[vid], top_comments,
-                       {"count": count, "examples": examples}, hooks[vid],
+                       {"count": count, "examples": examples}, None,
                        analyze.features(r["title"], r["duration_sec"], published,
                                         r["category_title"]))
 
     # 8. trend keywords
-    log.info("[7/7] 키워드 저장")
+    log.info("[6/6] 키워드 저장")
     for cid, group in groups.items():
         db.replace_daily_keywords(conn, snap_date, cid, analyze.trend_keywords(
             [keywords[r["video_id"]] for r in group]))
@@ -235,8 +208,8 @@ def main():
     load_dotenv()
     key = os.environ.get("YOUTUBE_API_KEY")
     if not key:
-        log.error("YOUTUBE_API_KEY가 .env에 없습니다")
-        raise SystemExit("YOUTUBE_API_KEY가 .env에 없습니다")
+        log.error("YOUTUBE_API_KEY가 없습니다 (.env 또는 환경변수)")
+        raise SystemExit("YOUTUBE_API_KEY가 없습니다 (.env 또는 환경변수)")
     try:
         conn = db.connect()
         result = run(conn, YouTube(key, QuotaGuard(conn)), topics=load_topics())

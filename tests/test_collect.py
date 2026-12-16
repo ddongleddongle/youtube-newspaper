@@ -105,7 +105,7 @@ class TopicYT(FakeYT):
 
 def test_topic_searches_and_video_topics_stored(conn):
     yt = TopicYT(conn)
-    collect.run(conn, yt, now=NOW, fetch_hook=None, topics=TOPICS)
+    collect.run(conn, yt, now=NOW, topics=TOPICS)
     assert (None, "밸런스게임|vs") in yt.queries and (None, "먹방") in yt.queries
     rows = conn.execute("SELECT video_id, topic, snap_date FROM video_topics").fetchall()
     assert {tuple(r) for r in rows} == {("v1", "밸런스", "2026-12-10")}
@@ -129,7 +129,7 @@ def test_topic_detail_targets_and_keywords(conn):
             return [i for i in self.items if i.startswith("h")], None
 
     yt = TYT(conn)
-    collect.run(conn, yt, now=NOW, fetch_hook=None, topics=[("토픽", "x")])
+    collect.run(conn, yt, now=NOW, topics=[("토픽", "x")])
     assert {f"t{i}" for i in range(5, 15)} <= set(yt.commented)
     assert not {f"t{i}" for i in range(5)} & set(yt.commented)
     assert conn.execute("SELECT COUNT(*) FROM daily_keywords WHERE category_id=?",
@@ -140,35 +140,34 @@ def test_run_logs_topic_progress(conn, caplog):
     import logging
 
     with caplog.at_level(logging.INFO, logger="trend.collect"):
-        collect.run(conn, TopicYT(conn), now=NOW, fetch_hook=None, topics=TOPICS)
+        collect.run(conn, TopicYT(conn), now=NOW, topics=TOPICS)
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "(주제: 밸런스)" in text
 
 
 def test_run_stores_korean_recent_only(conn):
-    collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    collect.run(conn, FakeYT(conn), now=NOW)
     ids = {r["video_id"] for r in conn.execute("SELECT video_id FROM videos")}
     assert ids == {"v1", "v2"}
 
 
 def test_run_is_idempotent_same_day(conn):
-    collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    collect.run(conn, FakeYT(conn), now=NOW)
     stats, kws = _count(conn, "video_stats"), _count(conn, "daily_keywords")
-    collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    collect.run(conn, FakeYT(conn), now=NOW)
     assert kws > 0
     assert (_count(conn, "video_stats"), _count(conn, "daily_keywords")) == (stats, kws)
 
 
 def test_run_never_exceeds_cap(conn):
-    result = collect.run(conn, FakeYT(conn, unit_cap=5), now=NOW,
-                         fetch_hook=lambda v: "훅")
+    result = collect.run(conn, FakeYT(conn, unit_cap=5), now=NOW)
     assert result["stopped_by_quota"] is True
     assert result["units_used"] <= 5
     assert _count(conn, "details") == 2  # analysis still saved
 
 
-def test_run_hook_missing(conn):
-    result = collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=None)
+def test_run_saves_details_without_hook(conn):
+    result = collect.run(conn, FakeYT(conn), now=NOW)
     rows = conn.execute("SELECT hook_text, keywords_json FROM details").fetchall()
     assert result["details"] == 2 and len(rows) == 2
     assert all(r["hook_text"] is None and r["keywords_json"] for r in rows)
@@ -176,25 +175,24 @@ def test_run_hook_missing(conn):
 
 def test_run_comment_pages_shrink(conn):
     full = FakeYT(conn)
-    collect.run(conn, full, now=NOW, fetch_hook=None)
+    collect.run(conn, full, now=NOW)
     assert full.comment_pages == [2, 2]
 
     conn2 = db.connect(":memory:")
     short = FakeYT(conn2, unit_cap=6)  # 4 used before comments, 2 left < 2 targets x 2
-    collect.run(conn2, short, now=NOW, fetch_hook=None)
+    collect.run(conn2, short, now=NOW)
     assert short.comment_pages == [1, 1]
 
 
 def test_rerun_with_exhausted_quota_keeps_earlier_details(conn):
-    first = collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    first = collect.run(conn, FakeYT(conn), now=NOW)
 
     def snapshot():
         return ([tuple(r) for r in conn.execute("SELECT * FROM details ORDER BY video_id")],
                 [tuple(r) for r in conn.execute("SELECT * FROM daily_keywords ORDER BY 1,2,3")])
 
     before = snapshot()
-    again = collect.run(conn, FakeYT(conn, unit_cap=first["units_used"]), now=NOW,
-                        fetch_hook=lambda v: "훅")
+    again = collect.run(conn, FakeYT(conn, unit_cap=first["units_used"]), now=NOW)
     assert again["stopped_by_quota"] is True
     assert before[1] and snapshot() == before
 
@@ -210,7 +208,7 @@ def test_earlier_chunks_survive_quota_stop(conn):
             return [_item(i, f"여행 영상 {i}", 1, "ko") for i in ids]
 
     # categories 1 + popular 1 + two 50-id chunks = 4; third chunk is refused
-    result = collect.run(conn, ManyYT(conn, unit_cap=4), now=NOW, fetch_hook=None)
+    result = collect.run(conn, ManyYT(conn, unit_cap=4), now=NOW)
     assert result["stopped_by_quota"] is True and result["stored"] == 100
     assert _count(conn, "videos") == 100
 
@@ -224,7 +222,7 @@ def test_network_error_on_comments_does_not_abort(conn):
                 raise requests.ConnectionError("down")
             return super().comments(video_id, pages=pages)
 
-    collect.run(conn, FlakyYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+    collect.run(conn, FlakyYT(conn), now=NOW)
     saved = {r["video_id"] for r in conn.execute("SELECT video_id FROM details")}
     assert "v2" in saved
     assert _count(conn, "daily_keywords") > 0
@@ -247,13 +245,21 @@ def test_main_logs_crash_traceback(tmp_path, monkeypatch):
     assert "Traceback" in text and "kaboom" in text
 
 
+def test_run_has_no_hook_parameters():
+    import inspect
+
+    assert set(inspect.signature(collect.run).parameters) == {"conn", "yt", "now", "topics"}
+    assert not hasattr(collect, "HOOK_LIMIT")
+
+
 def test_main_logs_missing_key(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _flush_logs()
     monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exc:
         collect.main()
+    assert exc.value.code not in (0, None)
     _flush_logs()
     text = (tmp_path / "data" / "collect.log").read_text(encoding="utf-8")
     assert "YOUTUBE_API_KEY" in text
@@ -297,13 +303,13 @@ class MixedYT(FakeYT):
 
 def test_targets_include_shorts_and_long(conn):
     yt = MixedYT(conn, 15, 15)
-    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    collect.run(conn, yt, now=NOW)
     assert {f"s{i}" for i in range(15)} | {f"l{i}" for i in range(15)} == set(yt.commented)
 
 
 def test_targets_top20_each_in_all(conn):
     yt = MixedYT(conn, 25, 25)
-    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    collect.run(conn, yt, now=NOW)
     shorts = {v for v in yt.commented if v.startswith("s")}
     longs = {v for v in yt.commented if v.startswith("l")}
     assert shorts == {f"s{i}" for i in range(5, 25)}  # top 20 by views
@@ -314,11 +320,11 @@ def test_run_logs_progress(conn, caplog):
     import logging
 
     with caplog.at_level(logging.INFO, logger="trend.collect"):
-        collect.run(conn, FakeYT(conn), now=NOW, fetch_hook=lambda v: "훅")
+        collect.run(conn, FakeYT(conn), now=NOW)
     text = "\n".join(r.getMessage() for r in caplog.records)
-    for part in ("[1/7] 카테고리 1개", "[2/7] 검색 1/", "인기 목록", "[3/7] 영상 정보 청크 1/1",
-                 "저장 2개 (한국어·7일 이내)", "[4/7] 채널 청크 1/1", "[5/7] 상세 분석 대상 2개",
-                 "[6/7] 상세 분석 1/2", "v1", "자막 성공 2/2", "[7/7] 키워드 저장",
+    for part in ("[1/6] 카테고리 1개", "[2/6] 검색 1/", "인기 목록", "[3/6] 영상 정보 청크 1/1",
+                 "저장 2개 (한국어·7일 이내)", "[4/6] 채널 청크 1/1", "[5/6] 상세 분석 대상 2개",
+                 "[5/6] 상세 분석 1/2", "v1", "[6/6] 키워드 저장",
                  "사용량: units=", "/3000, 검색=", "/80"):
         assert part in text, part
 
@@ -356,80 +362,9 @@ def test_per_category_top10_each_even_outside_overall_top20(conn):
             return [("A", "가"), ("B", "나")]
 
     yt = TwoCatYT(conn)
-    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    collect.run(conn, yt, now=NOW)
     b = {v for v in yt.commented if v.startswith("B")}
     assert b == {f"B{k}{i}" for k in "sl" for i in range(5, 15)}
-
-
-def _hook_run(conn, yt, hook, sleeps):
-    return collect.run(conn, yt, now=NOW, fetch_hook=hook, sleep=sleeps.append)
-
-
-def test_hooks_limited_to_40_overall_candidates(conn):
-    yt = MixedYT(conn, 25, 25)
-    calls, sleeps = [], []
-    _hook_run(conn, yt, lambda v: calls.append(v) or "훅", sleeps)
-    overall = {f"s{i}" for i in range(5, 25)} | {f"l{i}" for i in range(5, 25)}
-    assert len(calls) == 40 and set(calls) == overall
-
-
-def test_hooks_only_for_overall_group_not_category_extras(conn):
-    class TwoCatYT(MixedYT):
-        def __init__(self, conn):
-            super().__init__(conn, 25, 25)
-            for i in range(15):
-                it = _item(f"B{i}", f"여행 영상 B{i}", 1, "ko", views="1000")
-                it["snippet"]["categoryId"] = "B"
-                self.items[f"B{i}"] = it
-
-        def categories(self):
-            self.guard.spend("videoCategories")
-            return [("22", "인물"), ("B", "나")]
-
-    calls = []
-    _hook_run(conn, TwoCatYT(conn), lambda v: calls.append(v) or "훅", [])
-    assert calls and not any(v.startswith("B") for v in calls)
-
-
-def test_sleep_between_transcript_requests(conn):
-    calls, sleeps = [], []
-    _hook_run(conn, MixedYT(conn, 25, 25), lambda v: calls.append(v) or "훅", sleeps)
-    assert sleeps == [2.0] * (len(calls) - 1)
-
-
-def test_block_stops_transcripts_but_not_details(conn):
-    from trend.transcript import TranscriptBlocked
-
-    calls = []
-
-    def hook(v):
-        calls.append(v)
-        if len(calls) == 3:
-            raise TranscriptBlocked()
-        return "훅"
-
-    yt = MixedYT(conn, 15, 15)
-    result = _hook_run(conn, yt, hook, [])
-    assert len(calls) == 3
-    assert _count(conn, "details") == 30 and len(yt.commented) == 30
-    assert result["stopped_by_quota"] is False
-
-
-def test_unattempted_video_keeps_stored_hook(conn):
-    yt = MixedYT(conn, 15, 15)
-    collect.run(conn, yt, now=NOW, fetch_hook=lambda v: "저장된훅", sleep=lambda s: None)
-    collect.run(conn, MixedYT(conn, 15, 15), now=NOW, fetch_hook=None, sleep=lambda s: None)
-    rows = conn.execute("SELECT hook_text FROM details").fetchall()
-    assert len(rows) == 30 and all(r["hook_text"] == "저장된훅" for r in rows)
-    # blocked mid-run: later targets keep stored hook too
-    from trend.transcript import TranscriptBlocked
-
-    def hook(v):
-        raise TranscriptBlocked()
-
-    collect.run(conn, MixedYT(conn, 15, 15), now=NOW, fetch_hook=hook, sleep=lambda s: None)
-    rows = conn.execute("SELECT hook_text FROM details").fetchall()
-    assert all(r["hook_text"] == "저장된훅" for r in rows)
 
 
 def test_video_dict_was_live_signals():
@@ -450,5 +385,5 @@ def test_video_dict_was_live_signals():
 def test_targets_skip_live_video(conn):
     yt = MixedYT(conn, 0, 5)
     yt.items["l4"]["liveStreamingDetails"] = {}
-    collect.run(conn, yt, now=NOW, fetch_hook=None)
+    collect.run(conn, yt, now=NOW)
     assert set(yt.commented) == {f"l{i}" for i in range(4)}
