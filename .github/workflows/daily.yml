@@ -29,7 +29,7 @@ jobs:
           if [ "$rc" -eq 0 ]; then
             git fetch origin data
             git worktree add state origin/data
-            gunzip -c state/trend.db.gz > data/trend.db
+            gunzip -c state/trend.db.gz > data/trend.db.tmp && mv data/trend.db.tmp data/trend.db
           elif [ "$rc" -eq 2 ]; then
             echo "no data branch yet: first run"
             mkdir state

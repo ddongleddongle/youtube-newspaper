@@ -40,7 +40,8 @@ def test_state_restore_and_save_are_safe():
     t = _text()
     assert "git ls-remote --exit-code --heads origin data" in t
     assert '"$rc" -eq 2' in t and "exit 1" in t
-    assert "gunzip -c state/trend.db.gz > data/trend.db" in t
+    assert ("gunzip -c state/trend.db.gz > data/trend.db.tmp "
+            "&& mv data/trend.db.tmp data/trend.db") in t
     assert "gzip -9" in t and "trend.db.gz" in t
     save = t[t.index("Save state to the data branch"):]
     assert "if: ${{ !cancelled() && hashFiles('data/trend.db') != '' }}" in save.split("run:")[0]
