@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "0 15 * * *"   # 00:00 KST
   workflow_dispatch:
+  push:                     # site-only changes: redeploy without collecting
+    branches: [main]
+    paths: ["site/**"]
 
 permissions:
   contents: write
@@ -47,18 +50,20 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Collect
+        if: github.event_name != 'push'
         env:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           TREND_DB: data/trend.db
         run: python -m trend.collect
 
       - name: Export newspaper JSON
+        if: github.event_name != 'push'
         env:
           TREND_DB: data/trend.db
         run: python -m trend.export --db data/trend.db --out state/archive
 
       - name: Save state to the data branch (single orphan commit)
-        if: ${{ !cancelled() && hashFiles('data/trend.db') != '' }}
+        if: ${{ github.event_name != 'push' && !cancelled() && hashFiles('data/trend.db') != '' }}
         run: |
           tmp="$(mktemp -d)"
           gzip -9 -c data/trend.db > "$tmp/trend.db.gz"

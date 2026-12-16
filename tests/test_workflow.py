@@ -44,6 +44,13 @@ def test_state_restore_and_save_are_safe():
             "&& mv data/trend.db.tmp data/trend.db") in t
     assert "gzip -9" in t and "trend.db.gz" in t
     save = t[t.index("Save state to the data branch"):]
-    assert "if: ${{ !cancelled() && hashFiles('data/trend.db') != '' }}" in save.split("run:")[0]
+    assert "!cancelled() && hashFiles('data/trend.db') != '' }}" in save.split("run:")[0]
     # pages build only on success (no `if:` override)
     assert "if:" not in save[save.index("Build Pages"):save.index("upload-pages-artifact")]
+
+
+def test_site_push_redeploys_without_collecting():
+    text = _text()
+    assert 'paths: ["site/**"]' in text
+    assert text.count("if: github.event_name != 'push'") == 2  # collect + export
+    assert "github.event_name != 'push' && !cancelled()" in text  # save state
