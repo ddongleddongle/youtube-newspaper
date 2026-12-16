@@ -51,7 +51,8 @@ header{background:var(--band);color:var(--ink);border-bottom:1px solid var(--lin
 
 <style>
 .bar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
-.cats{display:flex;gap:6px;padding:12px 0 8px}
+.cats{display:flex;gap:6px;padding:12px 0 8px;cursor:grab;user-select:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent)}
+.cats.drag,.cats.drag button{cursor:grabbing}
 .cats button{flex:none;border:0;background:var(--card);padding:10px 14px;border-radius:999px;font-size:15px;min-height:44px;cursor:pointer}
 .cats button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
 .cats .tp{font-weight:600}
@@ -186,6 +187,14 @@ function render(){
   document.querySelectorAll('.cm .tx').forEach(t=>{if(t.scrollHeight>t.clientHeight+2)t.nextElementSibling.hidden=false});
   $('#feat').innerHTML=f?`${th(f)}<div><small>${esc(st.cat)} ${st.fmt==='long'?'롱폼':'쇼츠'}</small><span class="rk">1위</span><span class="score num">${lead(f)[0]} <span style="font-size:.45em">${lead(f)[1]}</span></span><h2>${esc(f.t)}</h2><div class="meta">${esc(f.ch)} · 구독 ${man(f.s)} · 조회 ${man(f.v)}</div></div>`:'';
 }
+// 카테고리 줄: 마우스로 끌어서 옆으로 넘기기, 휠로도 가로 이동
+const cats=$('#cats');let dx=null,moved=false;
+cats.addEventListener('pointerdown',e=>{if(e.pointerType!=='mouse')return;dx={x:e.clientX,l:cats.scrollLeft};moved=false});
+window.addEventListener('pointermove',e=>{if(!dx)return;const d=e.clientX-dx.x;if(Math.abs(d)>5){moved=true;cats.classList.add('drag')}if(moved)cats.scrollLeft=dx.l-d});
+window.addEventListener('pointerup',()=>{dx=null;cats.classList.remove('drag')});
+cats.addEventListener('click',e=>{if(moved){e.stopPropagation();e.preventDefault();moved=false}},true);
+cats.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)&&cats.scrollWidth>cats.clientWidth){cats.scrollLeft+=e.deltaY;e.preventDefault()}},{passive:false});
+cats.addEventListener('dragstart',e=>e.preventDefault());
 document.addEventListener('click',e=>{
   const c=e.target.closest('#cats button');if(c){st.cat=c.dataset.c;st.open=null;save();render();c.scrollIntoView({inline:'center',block:'nearest'});return}
   const f=e.target.closest('#fmt button');if(f){st.fmt=f.dataset.v;st.open=null;save();render();return}
