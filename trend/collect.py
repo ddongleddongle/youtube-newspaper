@@ -12,6 +12,7 @@ from trend.quota import QuotaExceeded, QuotaGuard
 from trend.topics import load_topics
 from trend.youtube import YouTube, YouTubeError
 
+DESCRIPTION_KEEP_DAYS = 14
 BANDS = [(0, 1), (1, 3), (3, 7)]  # days back from now: [now-hi, now-lo]
 _KST = ZoneInfo("Asia/Seoul")
 log = logging.getLogger("trend.collect")
@@ -152,7 +153,7 @@ def run(conn, yt, now=None, topics=None):
     targets = {r["video_id"]: r for g in groups.values() for r in g}
     log.info("[5/6] 상세 분석 대상 %d개", len(targets))
 
-    # 6. comments (halve comment depth if the budget is tight)
+    # comments (halve comment depth if the budget is tight)
     pages = 1 if guard.remaining_units() < len(targets) * 2 else 2
     comments = {}
     for i, (vid, r) in enumerate(targets.items(), 1):
@@ -163,7 +164,7 @@ def run(conn, yt, now=None, topics=None):
         else:
             comments[vid] = comments[vid] or []
 
-    # 7. analyze + save details
+    # analyze + save details
     keywords = {}
     for vid, r in targets.items():
         if vid not in comments:
@@ -181,11 +182,16 @@ def run(conn, yt, now=None, topics=None):
                        analyze.features(r["title"], r["duration_sec"], published,
                                         r["category_title"]))
 
-    # 8. trend keywords
+    # trend keywords
     log.info("[6/6] 키워드 저장")
     for cid, group in groups.items():
         db.replace_daily_keywords(conn, snap_date, cid, analyze.trend_keywords(
             [keywords[r["video_id"]] for r in group]))
+
+    # keep the DB small: old videos no longer need their description text
+    conn.execute("UPDATE videos SET description = '' WHERE published_at < ?",
+                 (_iso(now - timedelta(days=DESCRIPTION_KEEP_DAYS)),))
+    conn.commit()
 
     log.info("사용량: units=%d/%d, 검색=%d/%d", guard.units_used(), guard.unit_cap,
              guard.searches_used(), guard.search_cap)

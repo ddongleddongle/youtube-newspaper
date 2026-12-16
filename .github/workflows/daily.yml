@@ -24,12 +24,19 @@ jobs:
       - name: Restore state from the data branch
         run: |
           mkdir -p data
-          if git fetch origin data; then
+          rc=0
+          git ls-remote --exit-code --heads origin data >/dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git fetch origin data
             git worktree add state origin/data
-          else
+            gunzip -c state/trend.db.gz > data/trend.db
+          elif [ "$rc" -eq 2 ]; then
+            echo "no data branch yet: first run"
             mkdir state
+          else
+            echo "ls-remote failed ($rc); refusing to start from empty state" >&2
+            exit 1
           fi
-          if [ -f state/trend.db ]; then cp state/trend.db data/trend.db; fi
           mkdir -p state/archive
 
       - uses: actions/setup-python@v5
@@ -51,9 +58,10 @@ jobs:
         run: python -m trend.export --db data/trend.db --out state/archive
 
       - name: Save state to the data branch (single orphan commit)
+        if: ${{ !cancelled() && hashFiles('data/trend.db') != '' }}
         run: |
           tmp="$(mktemp -d)"
-          cp data/trend.db "$tmp/trend.db"
+          gzip -9 -c data/trend.db > "$tmp/trend.db.gz"
           cp -r state/archive "$tmp/archive"
           cd "$tmp"
           git init -q

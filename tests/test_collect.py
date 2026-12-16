@@ -245,6 +245,17 @@ def test_main_logs_crash_traceback(tmp_path, monkeypatch):
     assert "Traceback" in text and "kaboom" in text
 
 
+def test_run_clears_old_descriptions_only(conn):
+    db.upsert_video(conn, {"video_id": "old", "channel_id": "c1", "title": "t",
+                           "description": "긴 설명", "tags_json": "[]", "category_id": "22",
+                           "published_at": _iso(20), "duration_sec": 600, "audio_lang": "ko",
+                           "thumbnail_url": None, "was_live": 0})
+    collect.run(conn, FakeYT(conn), now=NOW)
+    rows = {r["video_id"]: r["description"] for r in
+            conn.execute("SELECT video_id, description FROM videos")}
+    assert rows["old"] == "" and rows["v1"] == "여행 이야기"
+
+
 def test_run_has_no_hook_parameters():
     import inspect
 
