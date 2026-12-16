@@ -1,0 +1,94 @@
+name: daily
+
+on:
+  schedule:
+    - cron: "0 15 * * *"   # 00:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore state from the data branch
+        run: |
+          mkdir -p data
+          rc=0
+          git ls-remote --exit-code --heads origin data >/dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git fetch origin data
+            git worktree add state origin/data
+            gunzip -c state/trend.db.gz > data/trend.db.tmp && mv data/trend.db.tmp data/trend.db
+          elif [ "$rc" -eq 2 ]; then
+            echo "no data branch yet: first run"
+            mkdir state
+          else
+            echo "ls-remote failed ($rc); refusing to start from empty state" >&2
+            exit 1
+          fi
+          mkdir -p state/archive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Collect
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          TREND_DB: data/trend.db
+        run: python -m trend.collect
+
+      - name: Export newspaper JSON
+        env:
+          TREND_DB: data/trend.db
+        run: python -m trend.export --db data/trend.db --out state/archive
+
+      - name: Save state to the data branch (single orphan commit)
+        if: ${{ !cancelled() && hashFiles('data/trend.db') != '' }}
+        run: |
+          tmp="$(mktemp -d)"
+          gzip -9 -c data/trend.db > "$tmp/trend.db.gz"
+          cp -r state/archive "$tmp/archive"
+          cd "$tmp"
+          git init -q
+          git checkout -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "state $(TZ=Asia/Seoul date +%F)"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git push -f origin HEAD:data
+
+      - name: Build Pages directory
+        run: |
+          mkdir -p _site
+          cp site/index.html _site/index.html
+          cp -r state/archive _site/data
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: collect
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,7 +1,5 @@
 requests
 kiwipiepy
-youtube-transcript-api>=1.0
-streamlit
 python-dotenv
 tzdata
 pytest
