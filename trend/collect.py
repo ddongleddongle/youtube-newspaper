@@ -137,7 +137,8 @@ def run(conn, yt, now=None, topics=None):
         for chid, ch in attempt(yt.channels, chunk, default={}).items():
             db.upsert_channel(conn, chid, ch["title"], ch["subscribers"])
 
-    # 5. detail targets: overall long+shorts top 20 each, per category/topic top 10 each
+    # 5. detail targets: overall long+shorts top 20 each, per category/topic top 10 each,
+    #    plus 이슈: overall long+shorts top 10 each by views and by daily growth
     rows = db.snapshot_rows(conn, snap_date)
 
     def top(limit, category_id=None, topic=None):
@@ -151,6 +152,15 @@ def run(conn, yt, now=None, topics=None):
     for name in topic_queries:
         groups["topic:" + name] = top(10, topic=name)
     targets = {r["video_id"]: r for g in groups.values() for r in g}
+    previous = db.previous_views(conn, snap_date)
+    growth = {r["video_id"]: analyze.daily_growth(r, snap_date, previous) for r in rows}
+    for shorts in ("exclude", "only"):
+        by_views = analyze.rank(rows, sort="조회수", shorts=shorts, min_subs=0,
+                                limit=None, now=now, exclude_live=True)
+        rising = sorted((r for r in by_views if growth[r["video_id"]] is not None),
+                        key=lambda r: growth[r["video_id"]], reverse=True)
+        for r in by_views[:10] + rising[:10]:
+            targets.setdefault(r["video_id"], r)
     log.info("[5/6] 상세 분석 대상 %d개", len(targets))
 
     # comments (halve comment depth if the budget is tight)

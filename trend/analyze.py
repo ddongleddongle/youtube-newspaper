@@ -44,6 +44,22 @@ def metrics(views, likes, comments, subs, published_at, now):
     }
 
 
+def daily_growth(row, snap_date, previous):
+    """Views gained per day, or None if unknown. previous: db.previous_views()."""
+    kst = timezone(timedelta(hours=9))
+    start = datetime.fromisoformat(snap_date).replace(tzinfo=kst)
+    if row["video_id"] in previous:
+        prev_date, prev_views = previous[row["video_id"]]
+        days = (start - datetime.fromisoformat(prev_date).replace(tzinfo=kst)).days
+        return max(round((row["views"] - prev_views) / max(days, 1)), 0)
+    published = datetime.fromisoformat(row["published_at"].replace("Z", "+00:00"))
+    last = max((d for d, _ in previous.values()), default=None)
+    # untracked: only a video published since the last snapshot counts all its views
+    if last and published <= datetime.fromisoformat(last).replace(tzinfo=kst):
+        return None
+    return round(row["views"] / max((start - published).total_seconds() / 86400, 1))
+
+
 def extract_keywords(texts, top=10):
     global _kiwi
     if _kiwi is None:

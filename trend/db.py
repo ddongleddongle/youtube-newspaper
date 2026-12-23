@@ -111,6 +111,15 @@ def latest_snap_date(conn):
     return conn.execute("SELECT MAX(snap_date) FROM video_stats").fetchone()[0]
 
 
+def previous_views(conn, snap_date):
+    """video_id -> (snap_date, views) of its latest snapshot before snap_date."""
+    # SQLite takes the bare `views` column from the MAX(snap_date) row
+    rows = conn.execute(
+        "SELECT video_id, MAX(snap_date), views FROM video_stats "
+        "WHERE snap_date < ? GROUP BY video_id", (snap_date,))
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
 def snapshot_rows(conn, snap_date):
     rows = conn.execute(
         """SELECT v.*, s.views, s.likes, s.comments, s.snap_date,

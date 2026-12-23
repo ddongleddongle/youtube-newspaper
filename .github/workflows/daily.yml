@@ -4,9 +4,9 @@ on:
   schedule:
     - cron: "0 15 * * *"   # 00:00 KST
   workflow_dispatch:
-  push:                     # site-only changes: redeploy without collecting
+  push:                     # site/export changes: re-export and redeploy without collecting
     branches: [main]
-    paths: ["site/**"]
+    paths: ["site/**", "trend/export.py"]
 
 permissions:
   contents: write
@@ -56,14 +56,14 @@ jobs:
           TREND_DB: data/trend.db
         run: python -m trend.collect
 
-      - name: Export newspaper JSON
-        if: github.event_name != 'push'
+      - name: Export newspaper JSON     # on push: every date, so old editions get new fields
+        if: github.event_name != 'push' || hashFiles('data/trend.db') != ''
         env:
           TREND_DB: data/trend.db
-        run: python -m trend.export --db data/trend.db --out state/archive
+        run: python -m trend.export --db data/trend.db --out state/archive ${{ github.event_name == 'push' && '--all' || '' }}
 
       - name: Save state to the data branch (single orphan commit)
-        if: ${{ github.event_name != 'push' && !cancelled() && hashFiles('data/trend.db') != '' }}
+        if: ${{ !cancelled() && hashFiles('data/trend.db') != '' }}
         run: |
           tmp="$(mktemp -d)"
           gzip -9 -c data/trend.db > "$tmp/trend.db.gz"

@@ -11,10 +11,12 @@ from trend.topics import load_topics
 _KST = ZoneInfo("Asia/Seoul")
 KEYWORDS_PER_TAB = 12
 PER_LIST = 50
+BIG_SUBS = 1_000_000
 
 
 def _selected(rows, snap_date, topics):
-    """Union of the lists the page can show: 전체/categories/topics x long/short x live."""
+    """Union of the lists the page can show: 전체/categories/topics x long/short x live,
+    for both 교보재 (daily ratio) and 이슈 (views, growth, big channels)."""
     now = datetime.strptime(snap_date, "%Y-%m-%d").replace(tzinfo=_KST)
     scopes = ([{}] + [{"category_id": c} for c in {r["category_id"] for r in rows}]
               + [{"topic": t} for t in topics])
@@ -26,6 +28,14 @@ def _selected(rows, snap_date, topics):
                                       min_subs=0, min_views=10000,
                                       exclude_live=exclude_live, **scope):
                     keep[r["video_id"]] = r
+                by_views = analyze.rank(rows, sort="조회수", shorts=shorts, limit=None,
+                                        now=now, min_subs=0, min_views=10000,
+                                        exclude_live=exclude_live, **scope)
+                rising = sorted((r for r in by_views if r["g"] is not None),
+                                key=lambda r: r["g"], reverse=True)
+                big = [r for r in by_views if (r["subscribers"] or 0) >= BIG_SUBS]
+                for r in by_views[:PER_LIST] + rising[:PER_LIST] + big[:PER_LIST]:
+                    keep[r["video_id"]] = r
     return keep.values()
 
 
@@ -36,11 +46,14 @@ def _video(r):
             "lv": 1 if (r.get("was_live") or r["duration_sec"] == 0) else 0,
             "cat": r["category_title"] or "기타", "tp": r.get("topics") or [],
             "k": r["keywords"], "tc": r["top_comments"], "dv": r["divided"],
-            "f": r["features"]}
+            "f": r["features"], "g": r["g"]}
 
 
 def export_snapshot(conn, snap_date, topics):
     rows = db.snapshot_rows(conn, snap_date)
+    previous = db.previous_views(conn, snap_date)
+    for r in rows:
+        r["g"] = analyze.daily_growth(r, snap_date, previous)
 
     def kw(category_id):
         return [list(k) for k in db.daily_keywords(conn, snap_date, category_id)[:KEYWORDS_PER_TAB]]

@@ -6,7 +6,7 @@ import pytest
 from trend import db, export
 
 VIDEO_KEYS = {"id", "t", "ch", "s", "v", "l", "c", "p", "d", "lv", "cat", "tp", "k", "tc",
-              "dv", "f"}
+              "dv", "f", "g"}
 
 
 @pytest.fixture
@@ -15,10 +15,10 @@ def conn(tmp_path):
 
 
 def _add(conn, vid, snap="2026-12-10", dur=600, was_live=0, topic=None, detail=False,
-         views=50000):
+         views=50000, channel="c1", published="2026-12-09T00:00:00Z"):
     db.upsert_video(conn, dict(
-        video_id=vid, channel_id="c1", title=f"영상 {vid}", description="d", tags_json="[]",
-        category_id="22", published_at="2026-12-09T00:00:00Z", duration_sec=dur,
+        video_id=vid, channel_id=channel, title=f"영상 {vid}", description="d", tags_json="[]",
+        category_id="22", published_at=published, duration_sec=dur,
         audio_lang="ko", thumbnail_url=None, was_live=was_live))
     db.upsert_stats(conn, vid, snap, views, 10, 2)
     if topic:
@@ -103,3 +103,51 @@ def test_cli_all_writes_every_snap(seeded, tmp_path, monkeypatch):
     assert json.loads((out / "2026-12-10.json").read_text(encoding="utf-8"))["topics"] == ["밸런스"]
     export.main(["--db", str(tmp_path / "t.db"), "--out", str(tmp_path / "arc2")])
     assert json.loads((tmp_path / "arc2" / "dates.json").read_text()) == ["2026-12-10"]
+
+
+def _g(conn, snap="2026-12-10"):
+    return {v["id"]: v["g"] for v in export.export_snapshot(conn, snap, [])["videos"]}
+
+
+def test_growth_tracked_video_per_day_and_floor(conn):
+    _add(conn, "up", snap="2026-12-07", views=20000)
+    _add(conn, "up", views=50000)                      # +30000 over 3 days
+    _add(conn, "down", snap="2026-12-09", views=60000)
+    _add(conn, "down", views=50000)
+    assert _g(conn) == {"up": 10000, "down": 0}
+
+
+def test_growth_new_video_and_untracked_old_video(conn):
+    _add(conn, "seed", snap="2026-12-07", views=20000)  # previous snapshot of the DB
+    # KST 2026-12-10 00:00 == 2026-12-09T15:00Z
+    _add(conn, "new", published="2026-12-07T15:00:00Z", views=50000)    # 2 days old
+    _add(conn, "fresh", published="2026-12-09T03:00:00Z", views=40000)  # under 1 day
+    _add(conn, "old", published="2026-12-06T00:00:00Z", views=90000)    # before 12-07
+    assert _g(conn) == {"new": 25000, "fresh": 40000, "old": None}
+
+
+def test_growth_first_ever_snapshot(conn):
+    _add(conn, "a", published="2026-12-05T15:00:00Z", views=50000)      # 4 days old
+    assert _g(conn) == {"a": 12500}
+
+
+def test_issue_lists_are_exported(conn):
+    db.upsert_channel(conn, "c1", "채널", 5000)
+    db.upsert_channel(conn, "big", "대형", 2_000_000)
+    db.upsert_channel(conn, "huge", "초대형", 100_000_000)
+    for i in range(60):  # higher views and ratio than the big channel video
+        _add(conn, f"n{i}", snap="2026-12-09", views=100000 + i)
+        _add(conn, f"n{i}", views=200000 + i)
+    _add(conn, "big", snap="2026-12-09", channel="big", views=19000)
+    _add(conn, "big", channel="big", views=20000)      # tiny ratio, tiny growth
+    _add(conn, "rise", snap="2026-12-09", channel="huge", views=1000)
+    _add(conn, "rise", channel="huge", views=190000)   # low views, biggest growth
+    _add(conn, "none", snap="2026-12-09", channel="huge", views=19000)
+    _add(conn, "none", channel="huge", views=20000)
+    ids = set(_g(conn))
+    assert {"big", "rise", "none"} <= ids              # big channels
+    db.upsert_channel(conn, "huge", "초대형", 900_000)
+    db.upsert_channel(conn, "big", "대형", 900_000)
+    ids = set(_g(conn))
+    assert "rise" in ids                               # by growth alone
+    assert not {"big", "none"} & ids
