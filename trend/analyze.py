@@ -44,20 +44,29 @@ def metrics(views, likes, comments, subs, published_at, now):
     }
 
 
-def daily_growth(row, snap_date, previous):
-    """Views gained per day, or None if unknown. previous: db.previous_views()."""
+def daily_growth(rows, snap_date, previous):
+    """video_id -> views gained per day, or None if unknown. previous: db.previous_views()."""
     kst = timezone(timedelta(hours=9))
-    start = datetime.fromisoformat(snap_date).replace(tzinfo=kst)
-    if row["video_id"] in previous:
-        prev_date, prev_views = previous[row["video_id"]]
-        days = (start - datetime.fromisoformat(prev_date).replace(tzinfo=kst)).days
-        return max(round((row["views"] - prev_views) / max(days, 1)), 0)
-    published = datetime.fromisoformat(row["published_at"].replace("Z", "+00:00"))
+
+    def midnight(date):
+        return datetime.fromisoformat(date).replace(tzinfo=kst)
+
+    start = midnight(snap_date)
     last = max((d for d, _ in previous.values()), default=None)
-    # untracked: only a video published since the last snapshot counts all its views
-    if last and published <= datetime.fromisoformat(last).replace(tzinfo=kst):
-        return None
-    return round(row["views"] / max((start - published).total_seconds() / 86400, 1))
+    last = midnight(last) if last else None
+    out = {}
+    for r in rows:
+        vid = r["video_id"]
+        if vid in previous:
+            prev_date, prev_views = previous[vid]
+            days = (start - midnight(prev_date)).days
+            out[vid] = max(round((r["views"] - prev_views) / max(days, 1)), 0)
+            continue
+        published = datetime.fromisoformat(r["published_at"].replace("Z", "+00:00"))
+        # untracked: only a video published since the last snapshot counts all its views
+        out[vid] = (None if last and published <= last else
+                    round(r["views"] / max((start - published).total_seconds() / 86400, 1)))
+    return out
 
 
 def extract_keywords(texts, top=10):

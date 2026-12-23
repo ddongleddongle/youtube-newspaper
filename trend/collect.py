@@ -152,8 +152,7 @@ def run(conn, yt, now=None, topics=None):
     for name in topic_queries:
         groups["topic:" + name] = top(10, topic=name)
     targets = {r["video_id"]: r for g in groups.values() for r in g}
-    previous = db.previous_views(conn, snap_date)
-    growth = {r["video_id"]: analyze.daily_growth(r, snap_date, previous) for r in rows}
+    growth = analyze.daily_growth(rows, snap_date, db.previous_views(conn, snap_date))
     for shorts in ("exclude", "only"):
         by_views = analyze.rank(rows, sort="조회수", shorts=shorts, min_subs=0,
                                 limit=None, now=now, exclude_live=True)

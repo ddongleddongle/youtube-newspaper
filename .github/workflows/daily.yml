@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:                     # site/export changes: re-export and redeploy without collecting
     branches: [main]
-    paths: ["site/**", "trend/export.py"]
+    paths: ["site/**", "trend/export.py", "trend/analyze.py", "trend/db.py"]
 
 permissions:
   contents: write

@@ -431,3 +431,12 @@ def test_fast_growing_video_is_detail_target(conn):
     yt = IssueYT(conn, 90000)  # fewer views than any other
     collect.run(conn, yt, now=NOW)
     assert "big" in yt.commented
+
+
+def test_untracked_old_video_is_not_a_rising_target(conn):
+    for i in range(25):  # barely grew since yesterday
+        db.upsert_stats(conn, f"l{i}", "2026-12-09", 100000 + i * 1000 - 10, 0, 0)
+    yt = IssueYT(conn, 90000)
+    yt.items["big"]["snippet"]["publishedAt"] = _iso(3)  # before that snapshot: g None
+    collect.run(conn, yt, now=NOW)
+    assert "big" not in yt.commented

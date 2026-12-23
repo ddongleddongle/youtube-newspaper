@@ -151,3 +151,18 @@ def test_issue_lists_are_exported(conn):
     ids = set(_g(conn))
     assert "rise" in ids                               # by growth alone
     assert not {"big", "none"} & ids
+
+
+def test_failed_write_keeps_previous_files(seeded, tmp_path, monkeypatch):
+    out = tmp_path / "arc"
+    export.write_archive(seeded, str(out), [])
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+
+    def broken(data, f, **kw):
+        f.write("{")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(export.json, "dump", broken)
+    with pytest.raises(OSError):
+        export.write_archive(seeded, str(out), [])
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before  # no .tmp either
