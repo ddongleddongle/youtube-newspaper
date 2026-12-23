@@ -49,8 +49,13 @@ def test_state_restore_and_save_are_safe():
     assert "if:" not in save[save.index("Build Pages"):save.index("upload-pages-artifact")]
 
 
-def test_site_push_redeploys_without_collecting():
+def test_push_redeploys_without_collecting_and_reexports_all_dates():
     text = _text()
-    assert 'paths: ["site/**"]' in text
-    assert text.count("if: github.event_name != 'push'") == 2  # collect + export
-    assert "github.event_name != 'push' && !cancelled()" in text  # save state
+    assert 'paths: ["site/**", "trend/export.py", "trend/analyze.py", "trend/db.py"]' in text
+    assert text.count("if: github.event_name != 'push'\n") == 1  # collect only
+    export = text[text.index("Export newspaper JSON"):text.index("Save state")]
+    assert "${{ github.event_name == 'push' && '--all' || '' }}" in export
+    # no data branch yet on a push: do not create (and save) an empty DB
+    assert "if: github.event_name != 'push' || hashFiles('data/trend.db') != ''" in export
+    save = text[text.index("Save state to the data branch"):].split("run:")[0]
+    assert "github.event_name" not in save

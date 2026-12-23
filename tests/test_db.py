@@ -128,3 +128,11 @@ def test_connect_migrates_old_videos_table(tmp_path):
         assert cols.count("was_live") == 1
         assert c.execute("SELECT was_live FROM videos WHERE video_id='x'").fetchone()[0] is None
         c.close()
+
+
+def test_previous_views_latest_earlier_snapshot(conn):
+    for snap, views in (("2026-12-07", 10), ("2026-12-09", 30), ("2026-12-10", 90),
+                        ("2026-12-11", 99)):
+        db.upsert_stats(conn, "v1", snap, views, 1, 1)
+    db.upsert_stats(conn, "new", "2026-12-10", 5, 1, 1)
+    assert db.previous_views(conn, "2026-12-10") == {"v1": ("2026-12-09", 30)}

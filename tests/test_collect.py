@@ -398,3 +398,45 @@ def test_targets_skip_live_video(conn):
     yt.items["l4"]["liveStreamingDetails"] = {}
     collect.run(conn, yt, now=NOW)
     assert set(yt.commented) == {f"l{i}" for i in range(4)}
+
+
+class IssueYT(MixedYT):
+    """25 small-channel longs, plus one huge-channel long ('big') with a tiny ratio."""
+
+    def __init__(self, conn, big_views):
+        super().__init__(conn, 0, 25)
+        big = _item("big", "여행 영상 big", 1, "ko", views=str(big_views))
+        big["snippet"]["channelId"] = "huge"
+        self.items["big"] = big
+
+    def channels(self, ids):
+        self.guard.spend("channels")
+        return {"c1": {"title": "채널", "subscribers": 5000},
+                "huge": {"title": "대형", "subscribers": 100_000_000}}
+
+
+def test_high_view_low_ratio_video_is_detail_target(conn):
+    yt = IssueYT(conn, 5_000_000)
+    collect.run(conn, yt, now=NOW)
+    assert yt.commented.count("big") == 1
+    assert len(yt.commented) == len(set(yt.commented))
+    assert "issue" not in {r[0] for r in conn.execute(
+        "SELECT category_id FROM daily_keywords")}
+
+
+def test_fast_growing_video_is_detail_target(conn):
+    db.upsert_stats(conn, "big", "2026-12-09", 1000, 0, 0)
+    for i in range(25):  # barely grew since yesterday
+        db.upsert_stats(conn, f"l{i}", "2026-12-09", 100000 + i * 1000 - 10, 0, 0)
+    yt = IssueYT(conn, 90000)  # fewer views than any other
+    collect.run(conn, yt, now=NOW)
+    assert "big" in yt.commented
+
+
+def test_untracked_old_video_is_not_a_rising_target(conn):
+    for i in range(25):  # barely grew since yesterday
+        db.upsert_stats(conn, f"l{i}", "2026-12-09", 100000 + i * 1000 - 10, 0, 0)
+    yt = IssueYT(conn, 90000)
+    yt.items["big"]["snippet"]["publishedAt"] = _iso(3)  # before that snapshot: g None
+    collect.run(conn, yt, now=NOW)
+    assert "big" not in yt.commented

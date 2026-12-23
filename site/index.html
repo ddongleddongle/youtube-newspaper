@@ -27,6 +27,7 @@ button,select{font:inherit;color:inherit}
 header{background:var(--band);color:var(--ink);border-bottom:1px solid var(--line)}
 .mast{padding:24px 0 18px}
 .mast h1{font-size:clamp(30px,6vw,46px)}
+.mast .seg{margin-top:12px}
 .mast p{margin:10px 0 0;color:var(--mute);font-size:15px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .mast select{background:var(--bg);color:var(--ink);border:1px solid var(--line)!important;border:0;border-radius:10px;padding:8px 10px;font-size:16px;min-height:44px}
 .mast option{color:inherit}
@@ -43,6 +44,7 @@ header{background:var(--band);color:var(--ink);border-bottom:1px solid var(--lin
   <div class="wrap">
     <div class="mast">
             <h1>유튜브 신문</h1>
+        <div class="seg" id="mode"><button data-v="gyo" aria-pressed="true">교보재</button><button data-v="issue" aria-pressed="false">이슈</button></div>
         <p><select id="date" aria-label="날짜 선택"></select><span id="sub">불러오는 중</span></p>
     </div>
     <div class="feat" id="feat"></div>
@@ -58,6 +60,8 @@ header{background:var(--band);color:var(--ink);border-bottom:1px solid var(--lin
 .cats .tp{font-weight:600}
 .ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:0 0 12px}
 .ctl>*{flex:none}
+.ctl>[hidden]{display:none}
+@media(max-width:700px){.ctl .seg button{padding:8px 10px}}
 @media(max-width:700px){.ctl{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ctl::-webkit-scrollbar{display:none}}
 .seg{display:inline-flex;background:var(--card);border-radius:12px;padding:3px}
 .seg button{border:0;background:none;padding:8px 16px;border-radius:9px;min-height:40px;cursor:pointer;font-weight:600;color:var(--mute)}
@@ -72,6 +76,7 @@ header{background:var(--band);color:var(--ink);border-bottom:1px solid var(--lin
     <div class="cats scroll" id="cats"></div>
     <div class="ctl">
       <div class="seg" id="fmt"><button data-v="long" aria-pressed="true">롱폼</button><button data-v="short" aria-pressed="false">쇼츠</button></div>
+      <div class="seg" id="iview" hidden><button data-v="v" aria-pressed="true">많이 본</button><button data-v="g" aria-pressed="false">급상승</button><button data-v="big" aria-pressed="false">대형 채널</button></div>
       <select id="sort" aria-label="정렬">
         <option value="dr">하루평균 배수순</option><option value="r">배수순</option><option value="v">조회수순</option><option value="cr">댓글 반응순</option><option value="lr">좋아요 반응순</option>
       </select>
@@ -92,7 +97,7 @@ main{padding:18px 0 40px}
 .it{border-bottom:1px solid var(--line)}
 .row{display:grid;grid-template-columns:76px minmax(0,1fr) minmax(0,220px);gap:16px;align-items:center;padding:14px 0;width:100%;text-align:left;background:none;border:0;cursor:pointer}
 .score{text-align:center}
-.score .num{display:block;font-size:22px;color:var(--ink)}
+.score .num{display:block;font-size:22px;color:var(--ink);white-space:nowrap}
 .score small{display:block;font-size:12px;color:var(--mute)}
 .ttl{font-weight:700;font-size:17px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .meta{font-size:14px;color:var(--mute);margin-top:4px}
@@ -138,25 +143,27 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const man=n=>n==null?'-':n>=1e8?(n/1e8).toFixed(n>=1e9?0:1).replace(/\.0$/,'')+'억':n>=1e4?(n/1e4).toFixed(n>=1e5?0:1).replace(/\.0$/,'')+'만':n>=1e3?(n/1e3).toFixed(1).replace(/\.0$/,'')+'천':String(n);
 const thumbsUp='<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 21h4V9H2v12zm20-11a2 2 0 0 0-2-2h-6.3l1-4.6v-.3c0-.4-.2-.8-.4-1.1L13.2 1 6.6 7.6C6.2 8 6 8.5 6 9v10a2 2 0 0 0 2 2h9c.8 0 1.5-.5 1.8-1.2l3-7.1c.1-.2.2-.5.2-.7v-2z"/></svg>';
-let D,DATES=[],st={cat:'전체',fmt:'long',sort:'dr',days:7,subs:1000,live:false,open:null,date:null};
+let D,DATES=[],st={cat:'전체',fmt:'long',sort:'dr',days:7,subs:1000,live:false,open:null,date:null,mode:'gyo',iview:'v'};
 try{Object.assign(st,JSON.parse(localStorage.getItem('t30')||'{}'));st.open=null;st.date=null}catch(e){}
 const save=()=>{try{localStorage.setItem('t30',JSON.stringify(st))}catch(e){}};
 const NOW=()=>new Date(D.snap+'T00:00:00+09:00');
 function met(v){const age=Math.max((NOW()-new Date(v.p))/864e5,0);const r=v.s?v.v/v.s:null;return{age,r,dr:r==null?null:r/Math.max(age,1),cr:v.v?(v.c||0)/v.v:null,lr:v.v?(v.l||0)/v.v:null}}
 function pick(){
-  const short=st.fmt==='short',L=st.cat==='전체'?20:50;
+  const short=st.fmt==='short',L=st.cat==='전체'?20:50,issue=st.mode==='issue',key=issue?(st.iview==='g'?'g':'v'):st.sort;
+  const val=v=>key==='v'||key==='g'?v[key]:v.m[key];
   return D.videos.map(v=>Object.assign(v,{m:v.m||met(v)})).filter(v=>{
     if(v.lv&&!st.live) return false;
     if((v.d<=180)!==short) return false;
     if(st.cat.startsWith('#')){if(!(v.tp||[]).includes(st.cat.slice(1)))return false}
     else if(st.cat!=='전체'&&v.cat!==st.cat) return false;
-    return v.m.age<=st.days&&(v.s||0)>=st.subs&&v.v>=10000&&(st.sort==='v'||v.m[st.sort]!=null);
-  }).sort((a,b)=>(st.sort==='v'?b.v-a.v:b.m[st.sort]-a.m[st.sort])).slice(0,L);
+    const subs=issue?(st.iview==='big'?1e6:0):st.subs;
+    return v.m.age<=st.days&&(v.s||0)>=subs&&v.v>=10000&&val(v)!=null;
+  }).sort((a,b)=>val(b)-val(a)).slice(0,L);
 }
 const dur=s=>s>=3600?`${s/3600|0}:${String((s%3600)/60|0).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${s/60|0}:${String(s%60).padStart(2,'0')}`;
 const th=v=>`<span class="th"><img loading="lazy" src="https://i.ytimg.com/vi/${esc(v.id)}/mqdefault.jpg" alt=""><span>${dur(v.d)}</span></span>`;
 const ago=a=>a<1?Math.max(1,Math.round(a*24))+'시간 전':Math.floor(a)+'일 전';
-const lead=v=>st.sort==='v'?[man(v.v),'조회수']:st.sort==='cr'?[(v.m.cr*100).toFixed(1)+'%','댓글 반응']:st.sort==='lr'?[(v.m.lr*100).toFixed(1)+'%','좋아요 반응']:st.sort==='r'?[Math.round(v.m.r)+'×','배수']:[Math.round(v.m.dr)+'×','하루평균'];
+const lead=v=>st.mode==='issue'?(st.iview==='g'?['+'+man(v.g),'하루 증가']:[man(v.v),'조회수']):st.sort==='v'?[man(v.v),'조회수']:st.sort==='cr'?[(v.m.cr*100).toFixed(1)+'%','댓글 반응']:st.sort==='lr'?[(v.m.lr*100).toFixed(1)+'%','좋아요 반응']:st.sort==='r'?[Math.round(v.m.r)+'×','배수']:[Math.round(v.m.dr)+'×','하루평균'];
 function feats(v){const f=v.f;if(!f)return'';const h=f.upload_hour_kst,p=[f.has_question&&'질문형',f.has_number&&'숫자 포함',f.has_vs&&'vs 대결형'].filter(Boolean);
   return [['형식',`${f.is_short?'쇼츠':'롱폼'} (${dur(f.duration_sec)})`],['업로드',`${h<12?'오전':'오후'} ${h%12||12}시`],['카테고리',v.cat],['제목',`${f.title_len}자${p.length?', '+p.join(', '):''}`],['반응',`댓글 ${(v.m.cr*100).toFixed(2)}%, 좋아요 ${(v.m.lr*100).toFixed(1)}%`]].map(([a,b])=>`<li><b>${a}</b>${esc(b)}</li>`).join('')}
 function det(v){
@@ -175,14 +182,16 @@ function render(){
   const cats=['전체',...[...new Set(D.videos.map(v=>v.cat))].sort((a,b)=>D.videos.filter(v=>v.cat===b).length-D.videos.filter(v=>v.cat===a).length),...D.topics.map(t=>'#'+t)];
   if(!cats.includes(st.cat)) st.cat='전체';
   $('#cats').innerHTML=cats.map(c=>`<button class="${c[0]==='#'?'tp':''}" aria-pressed="${c===st.cat}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
-  document.querySelectorAll('#fmt button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===st.fmt));
+  const issue=st.mode==='issue';
+  ['mode','fmt','iview'].forEach(k=>document.querySelectorAll(`#${k} button`).forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===st[k])));
+  $('#iview').hidden=!issue;$('#sort').hidden=$('#subs').hidden=issue;
   $('#sort').value=st.sort;const lb=$('#live');lb.setAttribute('aria-pressed',st.live);lb.textContent=st.live?'라이브 표시 중':'라이브 숨김';$('#days').value=st.days;$('#subs').value=st.subs;
   const k=D.keywords[st.cat]||[];
   $('#kw').innerHTML=k.length?k.map(([w,n])=>`<span class="chip">${esc(w)} <b>${n}</b></span>`).join(''):'';
   const L=pick();
   $('#list').innerHTML=L.length?L.map((v,i)=>{const [a,b]=lead(v);return `<div class="it"><button class="row" data-i="${esc(v.id)}" aria-expanded="${st.open===v.id}">
     <span class="score"><span class="rank">${i+1}위</span><span class="num">${a}</span><small>${b}</small></span>
-    <span class="tx"><span class="ttl">${esc(v.t)}</span><span class="meta">${esc(v.ch)} · 구독 ${man(v.s)} · 조회 ${man(v.v)} · ${ago(v.m.age)}</span></span>${th(v)}</button>${st.open===v.id?det(v):''}</div>`}).join(''):`<p class="empty">조건에 맞는 영상이 없어요. 업로드 기간을 늘리거나 최소 구독자를 낮춰 보세요.</p>`;
+    <span class="tx"><span class="ttl">${esc(v.t)}</span><span class="meta">${esc(v.ch)} · 구독 ${man(v.s)} · 조회 ${man(v.v)} · ${ago(v.m.age)}</span></span>${th(v)}</button>${st.open===v.id?det(v):''}</div>`}).join(''):`<p class="empty">조건에 맞는 영상이 없어요. ${issue?'업로드 기간을 늘려 보세요.':'업로드 기간을 늘리거나 최소 구독자를 낮춰 보세요.'}</p>`;
   const f=L[0];
   document.querySelectorAll('.cm .tx').forEach(t=>{if(t.scrollHeight>t.clientHeight+2)t.nextElementSibling.hidden=false});
   $('#feat').innerHTML=f?`${th(f)}<div><small>${esc(st.cat)} ${st.fmt==='long'?'롱폼':'쇼츠'}</small><span class="rk">1위</span><span class="score num">${lead(f)[0]} <span style="font-size:.45em">${lead(f)[1]}</span></span><h2>${esc(f.t)}</h2><div class="meta">${esc(f.ch)} · 구독 ${man(f.s)} · 조회 ${man(f.v)}</div></div>`:'';
@@ -197,7 +206,7 @@ cats.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)&&cats
 cats.addEventListener('dragstart',e=>e.preventDefault());
 document.addEventListener('click',e=>{
   const c=e.target.closest('#cats button');if(c){st.cat=c.dataset.c;st.open=null;save();render();c.scrollIntoView({inline:'center',block:'nearest'});return}
-  const f=e.target.closest('#fmt button');if(f){st.fmt=f.dataset.v;st.open=null;save();render();return}
+  const f=e.target.closest('#mode button,#fmt button,#iview button');if(f){st[f.parentElement.id]=f.dataset.v;st.open=null;save();render();return}
   if(e.target.closest('#live')){st.live=!st.live;save();render();return}
   const m=e.target.closest('.more');if(m){m.closest('.cm').classList.add('full');return}
   const r=e.target.closest('.row');if(r){st.open=st.open===r.dataset.i?null:r.dataset.i;render();}
